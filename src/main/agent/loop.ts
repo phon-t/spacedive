@@ -1,0 +1,950 @@
+import { randomUUID } from 'node:crypto';
+import { MODEL_SPEED_PROFILES } from '../../shared/defaults';
+import { assessToolCallRisk } from '../../shared/safety';
+import {
+  getToolsForMode,
+  parseComputerAction,
+  parseOverlayAnnotation,
+  summarizeToolCall,
+} from '../../shared/tools';
+import type {
+  ActionCursorState,
+  ActionSpeed,
+  CaptureFrame,
+  ConfirmDecision,
+  DisplayInfo,
+  MemoryItem,
+  ModelSpeed,
+  OverlayAnnotation,
+  PendingConfirmation,
+  ProviderProfile,
+  SessionMode,
+  SessionSnapshot,
+  SessionState,
+  SpaceDiveSettings,
+  StepEvent,
+  ToolCall,
+  ToolResult,
+  TranscriptEntry,
+} from '../../shared/types';
+import type { ActionExecutor } from '../input/executor';
+import type { AgentTurnMessage, TurnModelAdapter } from '../providers/base';
+import {
+  createRealtimeSession,
+  createTurnAdapter,
+  isRealtimeProvider,
+} from '../providers/registry';
+import type { RealtimeSession } from '../providers/realtime';
+import { FrameDiffDetector } from './frame-diff';
+import { buildSystemPrompt } from './prompt';
+
+export interface AgentLoopDeps {
+  getSettings: () => SpaceDiveSettings;
+  updateSettings: (patch: Partial<SpaceDiveSettings>) => SpaceDiveSettings;
+  getMemory: () => MemoryItem[];
+  captureFrame: (displayId: string | undefined, modelSpeed: ModelSpeed) => Promise<CaptureFrame>;
+  resolveDisplay: (displayId?: string) => DisplayInfo;
+  executor: ActionExecutor;
+  onSnapshot: (snapshot: SessionSnapshot) => void;
+  onAudioOutput?: (pcm16Base64: string, sampleRate: number) => void;
+  onSpeakText?: (text: string) => void;
+  createAdapter?: (profile: ProviderProfile) => TurnModelAdapter;
+  createRealtime?: typeof createRealtimeSession;
+}
+
+export class AgentLoop {
+  private sessionId = randomUUID();
+  private state: SessionState = 'idle';
+  private inputMode: 'voice' | 'text' = 'text';
+  private muted = false;
+  private speaking = false;
+  private stepCount = 0;
+  private sessionStartedAt = 0;
+  private lastLatencyMs?: number;
+  private estimatedCostUsd = 0;
+  private statusLine = 'Ready';
+  private lastError?: string;
+  private budgetWarning?: string;
+  private pendingConfirmation?: PendingConfirmation;
+  private confirmResolver?: (decision: ConfirmDecision) => void;
+  private confirmTimer?: ReturnType<typeof setTimeout>;
+  private annotations: OverlayAnnotation[] = [];
+  private transcript: TranscriptEntry[] = [];
+  private timeline: StepEvent[] = [];
+  private messages: AgentTurnMessage[] = [];
+  private frameDiff = new FrameDiffDetector();
+  private cursor: ActionCursorState = {
+    visible: false,
+    x: 0.5,
+    y: 0.5,
+    mode: 'act',
+  };
+  private abortController: AbortController | null = null;
+  private realtime: RealtimeSession | null = null;
+  private frameTimer?: ReturnType<typeof setInterval>;
+  private elapsedTimer?: ReturnType<typeof setInterval>;
+  private activeRun = false;
+  private queuedSteering?: { text: string; source: 'text' | 'voice' };
+
+  constructor(private readonly deps: AgentLoopDeps) {}
+
+  private getActiveProvider(): ProviderProfile {
+    const settings = this.deps.getSettings();
+    return (
+      settings.providers.find((p) => p.id === settings.activeProviderId) ??
+      settings.providers[0]
+    );
+  }
+
+  private getFallbackProvider(primaryId: string): ProviderProfile | null {
+    const settings = this.deps.getSettings();
+    if (!settings.fallbackProviderId || settings.fallbackProviderId === primaryId) return null;
+    return settings.providers.find((p) => p.id === settings.fallbackProviderId) ?? null;
+  }
+
+  private pushTimeline(
+    phase: StepEvent['phase'],
+    label: string,
+    status: StepEvent['status'],
+    durationMs?: number,
+  ): void {
+    this.timeline.push({
+      id: `tl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      phase,
+      label,
+      status,
+      durationMs,
+      timestamp: Date.now(),
+    });
+    if (this.timeline.length > 30) {
+      this.timeline.splice(0, this.timeline.length - 30);
+    }
+  }
+
+  getSnapshot(): SessionSnapshot {
+    const settings = this.deps.getSettings();
+    const provider = this.getActiveProvider();
+    const elapsedSec =
+      this.sessionStartedAt > 0
+        ? Math.floor((Date.now() - this.sessionStartedAt) / 1000)
+        : 0;
+
+    return {
+      sessionId: this.sessionId,
+      state: this.state,
+      mode: settings.mode,
+      inputMode: this.inputMode,
+      muted: this.muted,
+      speaking: this.speaking,
+      activeProviderName: provider.name,
+      activeModel:
+        settings.modelSpeed === 'fastest' && provider.fastestModel
+          ? provider.fastestModel
+          : provider.model,
+      isRealtime: isRealtimeProvider(provider),
+      actionSpeed: settings.actionSpeed,
+      modelSpeed: settings.modelSpeed,
+      stepCount: this.stepCount,
+      elapsedSec,
+      lastLatencyMs: this.lastLatencyMs,
+      estimatedCostUsd: this.estimatedCostUsd,
+      skippedFrames: this.frameDiff.skippedCount,
+      overlayStyle: { ...settings.overlayStyle },
+      lastError: this.lastError,
+      pendingConfirmation: this.pendingConfirmation
+        ? { ...this.pendingConfirmation }
+        : undefined,
+      statusLine: this.statusLine,
+      budgetWarning: this.budgetWarning,
+      cursor: { ...this.cursor, mode: settings.mode },
+      annotations: this.annotations.map((a) => ({ ...a })),
+      transcript: this.transcript.slice(-80),
+      timeline: this.timeline.slice(-12),
+      memory: this.deps.getMemory(),
+    };
+  }
+
+  private emit(): void {
+    this.deps.onSnapshot(this.getSnapshot());
+  }
+
+  private addTranscript(
+    role: TranscriptEntry['role'],
+    text: string,
+    extra: Partial<Pick<TranscriptEntry, 'source' | 'status'>> = {},
+  ): void {
+    const clean = text.trim();
+    if (!clean) return;
+    this.transcript.push({
+      id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      role,
+      text: clean,
+      timestamp: Date.now(),
+      ...extra,
+    });
+    if (this.transcript.length > 200) {
+      this.transcript.splice(0, this.transcript.length - 200);
+    }
+  }
+
+  private pruneOldImages(): void {
+    // Keep only the most recent 2 screenshots in RAM for privacy and low memory usage.
+    let seen = 0;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m.image) {
+        seen++;
+        if (seen > 2) {
+          m.image = undefined;
+        }
+      }
+      if (m.toolResults) {
+        for (const tr of m.toolResults) {
+          if (tr.imageBase64) {
+            seen++;
+            if (seen > 2) {
+              tr.imageBase64 = undefined;
+              tr.imageMime = undefined;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private checkBudgets(): boolean {
+    const settings = this.deps.getSettings();
+    const { maxSessionMinutes, maxStepsPerTask, warnThreshold } = settings.usage;
+    this.budgetWarning = undefined;
+
+    if (maxStepsPerTask > 0) {
+      const ratio = this.stepCount / maxStepsPerTask;
+      if (ratio >= 1) {
+        this.budgetWarning = `Paused at ${maxStepsPerTask} steps (task step limit). Continue or raise limit in Settings.`;
+        return true;
+      }
+      if (ratio >= warnThreshold) {
+        this.budgetWarning = `${this.stepCount}/${maxStepsPerTask} steps used for this task.`;
+      }
+    }
+
+    if (maxSessionMinutes > 0 && this.sessionStartedAt > 0) {
+      const elapsedMin = (Date.now() - this.sessionStartedAt) / 60000;
+      const ratio = elapsedMin / maxSessionMinutes;
+      if (ratio >= 1) {
+        this.budgetWarning = `Session reached ${maxSessionMinutes}m soft budget cap.`;
+        return true;
+      }
+      if (ratio >= warnThreshold && !this.budgetWarning) {
+        this.budgetWarning = `${Math.round(elapsedMin)}m / ${maxSessionMinutes}m session budget used.`;
+      }
+    }
+
+    return false;
+  }
+
+  async startSession(): Promise<void> {
+    if (this.sessionStartedAt === 0) {
+      this.sessionId = randomUUID();
+      this.sessionStartedAt = Date.now();
+      this.messages = [];
+      this.transcript = [];
+      this.stepCount = 0;
+      this.budgetWarning = undefined;
+      this.lastError = undefined;
+      this.deps.executor.resetCursorBaseline();
+    }
+
+    if (!this.elapsedTimer) {
+      this.elapsedTimer = setInterval(() => {
+        if (this.state !== 'idle') this.emit();
+      }, 1000);
+    }
+
+    const provider = this.getActiveProvider();
+
+    if (isRealtimeProvider(provider) && this.inputMode === 'voice') {
+      await this.connectRealtime(provider);
+      this.state = 'listening';
+      this.statusLine = `Listening live (${provider.name})`;
+    } else {
+      this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+      this.statusLine =
+        this.state === 'listening'
+          ? 'Listening — speak or type anytime'
+          : 'Session ready — type or unmute';
+    }
+    this.emit();
+  }
+
+  private async connectRealtime(provider: ProviderProfile): Promise<void> {
+    this.disconnectRealtime();
+    const settings = this.deps.getSettings();
+    const display = this.deps.resolveDisplay(settings.preferredDisplayId);
+    const systemPrompt = buildSystemPrompt({
+      mode: settings.mode,
+      settings,
+      memory: this.deps.getMemory(),
+      screenWidth: display.width,
+      screenHeight: display.height,
+      platform: process.platform,
+    });
+    const tools = getToolsForMode(settings.mode);
+    const factory = this.deps.createRealtime ?? createRealtimeSession;
+
+    const session = factory(provider, systemPrompt, tools, {
+      onTranscriptUser: (text) => {
+        this.addTranscript('user', text, { source: 'voice' });
+        this.emit();
+      },
+      onTranscriptAssistant: (text, isFinal) => {
+        if (isFinal) {
+          this.addTranscript('assistant', text, { source: 'voice' });
+        } else {
+          this.statusLine = text.slice(0, 90);
+        }
+        this.emit();
+      },
+      onAudioOutput: (pcm, rate) => {
+        this.speaking = true;
+        this.deps.onAudioOutput?.(pcm, rate);
+      },
+      onSpeechStart: () => {
+        this.speaking = false;
+        this.interrupt('User spoke');
+      },
+      onToolCall: (call) => {
+        void this.handleRealtimeToolCall(call);
+      },
+      onError: (err) => {
+        this.lastError = err;
+        this.state = 'error';
+        this.statusLine = `Realtime error: ${err.slice(0, 80)}`;
+        this.emit();
+      },
+      onClose: () => {
+        if (this.realtime === session) {
+          this.realtime = null;
+          this.stopFramePump();
+        }
+      },
+    });
+
+    if (!session) return;
+    await session.connect();
+    this.realtime = session;
+    this.startFramePump();
+  }
+
+  private startFramePump(): void {
+    this.stopFramePump();
+    const settings = this.deps.getSettings();
+    const interval = MODEL_SPEED_PROFILES[settings.modelSpeed].frameIntervalMs;
+    this.frameTimer = setInterval(async () => {
+      if (!this.realtime || this.state === 'idle' || this.state === 'paused') return;
+      try {
+        const s = this.deps.getSettings();
+        const frame = await this.deps.captureFrame(s.preferredDisplayId, s.modelSpeed);
+        if (s.frameDiffEnabled !== false && !this.frameDiff.hasChanged(frame)) {
+          return;
+        }
+        this.realtime?.sendScreenFrame(frame);
+      } catch {
+        // Skip transient capture errors
+      }
+    }, Math.max(250, interval * 2));
+  }
+
+  private stopFramePump(): void {
+    if (this.frameTimer) {
+      clearInterval(this.frameTimer);
+      this.frameTimer = undefined;
+    }
+  }
+
+  private disconnectRealtime(): void {
+    this.stopFramePump();
+    if (this.realtime) {
+      this.realtime.close();
+      this.realtime = null;
+    }
+    this.speaking = false;
+  }
+
+  private async handleRealtimeToolCall(call: ToolCall): Promise<void> {
+    if (!this.abortController) {
+      this.abortController = new AbortController();
+    }
+    const result = await this.executeSingleTool(call, this.abortController.signal);
+    this.realtime?.sendToolResult(call.id, call.name, result.output);
+    this.emit();
+  }
+
+  async stopSession(reason = 'Stopped by user'): Promise<void> {
+    this.interrupt(reason);
+    this.disconnectRealtime();
+    if (this.elapsedTimer) {
+      clearInterval(this.elapsedTimer);
+      this.elapsedTimer = undefined;
+    }
+    this.state = 'idle';
+    this.statusLine = reason;
+    this.cursor = { ...this.cursor, visible: false, clicking: false, dragging: false };
+    this.sessionStartedAt = 0;
+    this.stepCount = 0;
+    this.emit();
+  }
+
+  interrupt(reason = 'Interrupted'): void {
+    this.abortController?.abort();
+    this.abortController = null;
+    this.realtime?.interrupt();
+    this.speaking = false;
+    this.queuedSteering = undefined;
+    this.clearPendingConfirm('deny');
+    if (this.state === 'acting' || this.state === 'thinking' || this.state === 'awaiting_confirm') {
+      this.state = 'paused';
+      this.statusLine = reason;
+      this.addTranscript('system', reason, { status: 'paused' });
+    }
+    this.emit();
+  }
+
+  async sendUserText(text: string, source: 'text' | 'voice' = 'text'): Promise<void> {
+    const clean = text.trim();
+    if (!clean) return;
+
+    // Immediate voice/text stop shortcut
+    if (/^(stop|halt|cancel|abort|never\s*mind|freeze)[.!]?$/i.test(clean)) {
+      this.interrupt('Stopped on command');
+      return;
+    }
+
+    if (this.sessionStartedAt === 0) {
+      this.sessionId = randomUUID();
+      this.sessionStartedAt = Date.now();
+      this.stepCount = 0;
+      if (!this.elapsedTimer) {
+        this.elapsedTimer = setInterval(() => {
+          if (this.state !== 'idle') this.emit();
+        }, 1000);
+      }
+    }
+
+    this.lastError = undefined;
+    this.addTranscript('user', clean, { source });
+
+    // If a live realtime WS session is active, steer it directly.
+    if (this.realtime) {
+      this.realtime.sendText(clean);
+      this.state = 'thinking';
+      this.statusLine = 'Steering live session…';
+      this.emit();
+      return;
+    }
+
+    // If a turn-based loop is currently running, cancel and steer immediately!
+    if (this.activeRun) {
+      this.queuedSteering = { text: clean, source };
+      this.abortController?.abort();
+      this.clearPendingConfirm('deny');
+      this.statusLine = 'Redirecting with your new instruction…';
+      this.emit();
+      return;
+    }
+
+    await this.runTurnLoop(clean, source);
+  }
+
+  private async runTurnLoop(initialPrompt: string, source: 'text' | 'voice'): Promise<void> {
+    this.activeRun = true;
+    let promptText: string | undefined = initialPrompt;
+    let promptSource = source;
+
+    try {
+      while (promptText) {
+        const controller = new AbortController();
+        this.abortController = controller;
+        this.queuedSteering = undefined;
+
+        const settings = this.deps.getSettings();
+        const provider = this.getActiveProvider();
+        const adapterFactory = this.deps.createAdapter ?? createTurnAdapter;
+        const adapter = adapterFactory(provider);
+        const display = this.deps.resolveDisplay(settings.preferredDisplayId);
+        const tools = getToolsForMode(settings.mode);
+
+        // Capture initial screen state in memory
+        this.state = 'thinking';
+        this.statusLine = 'Observing screen…';
+        this.emit();
+
+        let frame: CaptureFrame | undefined;
+        try {
+          frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+        } catch (err) {
+          this.addTranscript(
+            'system',
+            `Screen capture unavailable (${err instanceof Error ? err.message : String(err)}). Continuing text-only.`,
+            { status: 'error' },
+          );
+        }
+
+        this.messages.push({
+          role: 'user',
+          text: promptText,
+          image: frame,
+        });
+        this.pruneOldImages();
+        promptText = undefined;
+
+        let finished = false;
+        while (!finished && !controller.signal.aborted) {
+          if (this.checkBudgets()) {
+            this.state = 'paused';
+            this.statusLine = this.budgetWarning ?? 'Budget cap reached';
+            this.addTranscript('system', this.statusLine, { status: 'paused' });
+            this.emit();
+            finished = true;
+            break;
+          }
+
+          const currentSettings = this.deps.getSettings();
+          const systemPrompt = buildSystemPrompt({
+            mode: currentSettings.mode,
+            settings: currentSettings,
+            memory: this.deps.getMemory(),
+            screenWidth: display.width,
+            screenHeight: display.height,
+            platform: process.platform,
+          });
+
+          this.state = 'thinking';
+          this.statusLine = `Thinking (${provider.name})…`;
+          this.pushTimeline('plan', `Plan via ${provider.model}`, 'running');
+          this.emit();
+
+          const t0 = Date.now();
+          let resp;
+          try {
+            resp = await adapter.runTurn({
+              systemPrompt,
+              messages: this.messages,
+              tools,
+              modelSpeed: currentSettings.modelSpeed,
+              signal: controller.signal,
+            });
+          } catch (primaryErr) {
+            const fb = !controller.signal.aborted ? this.getFallbackProvider(provider.id) : null;
+            if (!fb) throw primaryErr;
+            this.addTranscript(
+              'system',
+              `Primary provider failed — failing over to ${fb.name} (${fb.model}).`,
+              { status: 'paused' },
+            );
+            this.pushTimeline('plan', `Failover → ${fb.name}`, 'running');
+            this.emit();
+            const fbAdapter = adapterFactory(fb);
+            resp = await fbAdapter.runTurn({
+              systemPrompt,
+              messages: this.messages,
+              tools,
+              modelSpeed: currentSettings.modelSpeed,
+              signal: controller.signal,
+            });
+          }
+          const turnMs = Date.now() - t0;
+          this.lastLatencyMs = turnMs;
+          // Lightweight conservative estimate (~$0.002/default vision turn, ~$0.0006/fastest)
+          this.estimatedCostUsd += currentSettings.modelSpeed === 'fastest' ? 0.0006 : 0.002;
+          this.pushTimeline(
+            'plan',
+            resp.toolCalls.length > 0
+              ? `Planned ${resp.toolCalls.length} action${resp.toolCalls.length === 1 ? '' : 's'}`
+              : 'Responded',
+            'ok',
+            turnMs,
+          );
+
+          if (controller.signal.aborted) break;
+
+          if (resp.text) {
+            this.addTranscript('assistant', resp.text, { source: promptSource });
+            if (currentSettings.autoSpeakReplies && !this.muted) {
+              this.deps.onSpeakText?.(resp.text);
+            }
+          }
+
+          this.messages.push({
+            role: 'assistant',
+            text: resp.text,
+            toolCalls: resp.toolCalls,
+          });
+
+          if (resp.toolCalls.length === 0) {
+            this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+            this.statusLine = resp.text ? resp.text.slice(0, 72) : 'Waiting for your next instruction';
+            finished = true;
+            break;
+          }
+
+          const results: ToolResult[] = [];
+          for (const call of resp.toolCalls) {
+            if (controller.signal.aborted) break;
+            const tr = await this.executeSingleTool(call, controller.signal);
+            results.push(tr);
+            this.pushTimeline(
+              call.name === 'finish'
+                ? 'done'
+                : currentSettings.mode === 'teach'
+                  ? 'teach'
+                  : 'act',
+              summarizeToolCall(call),
+              tr.ok ? 'ok' : 'blocked',
+            );
+            if (call.name === 'finish') {
+              finished = true;
+              this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+              this.statusLine = String(call.args.summary ?? 'Task complete');
+              break;
+            }
+            if ((this.state as SessionState) === 'paused') {
+              finished = true;
+              break;
+            }
+          }
+
+          if (results.length > 0) {
+            this.messages.push({ role: 'tool', toolResults: results });
+            this.pruneOldImages();
+          }
+          this.emit();
+        }
+
+        // If user sent a steering prompt mid-execution, pick it up immediately!
+        if (this.queuedSteering) {
+          const next = this.queuedSteering;
+          this.queuedSteering = undefined;
+          promptText = next.text;
+          promptSource = next.source;
+        }
+      }
+    } catch (err) {
+      if (this.queuedSteering) {
+        const next = this.queuedSteering;
+        this.queuedSteering = undefined;
+        this.activeRun = false;
+        await this.runTurnLoop(next.text, next.source);
+        return;
+      }
+      if (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted')) {
+        if (this.state === 'thinking' || this.state === 'acting') {
+          this.state = 'paused';
+          this.statusLine = 'Paused';
+        }
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastError = msg;
+        this.state = 'error';
+        this.statusLine = msg.slice(0, 96);
+        this.addTranscript('system', `Error: ${msg}`, { status: 'error' });
+      }
+    } finally {
+      this.activeRun = false;
+      this.abortController = null;
+      this.emit();
+    }
+  }
+
+  private async executeSingleTool(call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
+    const settings = this.deps.getSettings();
+    const summary = summarizeToolCall(call);
+
+    // Enforce Teach mode boundary
+    const computerAction = parseComputerAction(call);
+    if (computerAction && settings.mode === 'teach') {
+      this.addTranscript('action', `Blocked in Teach mode: ${summary}`, {
+        source: 'tool',
+        status: 'blocked',
+      });
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        output: 'Cannot execute mouse/keyboard actions in Teach mode. Use overlay annotation tools instead.',
+      };
+    }
+
+    // Safety review gate for risky actions
+    const risk = assessToolCallRisk(call, settings.safety, settings.customInstructions);
+    if (risk.requiresConfirm) {
+      const decision = await this.awaitConfirmation(call, summary, risk);
+      if (decision === 'deny' || signal.aborted) {
+        this.addTranscript('action', `Denied: ${summary}`, { source: 'tool', status: 'blocked' });
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'User denied this action at the safety review gate. Ask how they would like to proceed.',
+        };
+      }
+      if (decision === 'approve_session' && risk.category) {
+        const allowed = Array.from(
+          new Set([...settings.safety.sessionAllowedCategories, risk.category]),
+        );
+        this.deps.updateSettings({
+          safety: { ...settings.safety, sessionAllowedCategories: allowed },
+        });
+      }
+    }
+
+    this.stepCount++;
+
+    // Handle overlay tools
+    if (call.name === 'clear_annotations') {
+      this.annotations = [];
+      this.addTranscript('action', 'Cleared overlay annotations', { source: 'tool', status: 'ok' });
+      this.emit();
+      return { toolCallId: call.id, name: call.name, ok: true, output: 'Cleared all overlay marks.' };
+    }
+
+    if (call.name === 'set_note_style') {
+      const patchStyle = {
+        ...settings.overlayStyle,
+        ...(typeof call.args.background === 'string' ? { noteBackground: call.args.background } : {}),
+        ...(typeof call.args.textColor === 'string' ? { noteTextColor: call.args.textColor } : {}),
+        ...(typeof call.args.accentColor === 'string' ? { accentColor: call.args.accentColor } : {}),
+      };
+      this.deps.updateSettings({ overlayStyle: patchStyle });
+      this.addTranscript('action', `Updated note colors (${patchStyle.noteBackground})`, {
+        source: 'tool',
+        status: 'ok',
+      });
+      this.emit();
+      return { toolCallId: call.id, name: call.name, ok: true, output: 'Updated overlay note style.' };
+    }
+
+    const ann = parseOverlayAnnotation(
+      call,
+      `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      settings.overlayStyle,
+    );
+    if (ann) {
+      this.annotations.push(ann);
+      if (this.annotations.length > 24) {
+        this.annotations.shift();
+      }
+      this.addTranscript('action', summary, { source: 'tool', status: 'ok' });
+      this.emit();
+      return { toolCallId: call.id, name: call.name, ok: true, output: `Overlay updated: ${summary}` };
+    }
+
+    if (call.name === 'screenshot') {
+      const frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: `Captured fresh frame (${frame.width}x${frame.height}).`,
+        imageBase64: frame.base64,
+        imageMime: frame.mimeType,
+      };
+    }
+
+    if (call.name === 'finish') {
+      const sum = String(call.args.summary ?? 'Done.');
+      this.addTranscript('action', `Finished: ${sum}`, { source: 'tool', status: 'ok' });
+      return { toolCallId: call.id, name: call.name, ok: true, output: sum };
+    }
+
+    // Execute OS computer action
+    if (computerAction) {
+      this.state = 'acting';
+      this.statusLine = summary;
+      this.emit();
+
+      const display = this.deps.resolveDisplay(settings.preferredDisplayId);
+      const outcome = await this.deps.executor.run(computerAction, display, {
+        speed: settings.actionSpeed,
+        driverMode: settings.inputDriver,
+        dryRun: settings.dryRun,
+        humanInputPriority: settings.safety.humanInputPriority,
+        signal,
+      });
+
+      if (outcome.supersededByHuman) {
+        this.state = 'paused';
+        this.statusLine = 'Paused — you took control with your mouse';
+        this.addTranscript('system', this.statusLine, { status: 'paused' });
+        this.emit();
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'Paused because the user moved the mouse to take control.',
+        };
+      }
+
+      this.addTranscript('action', `${summary}${settings.dryRun ? ' (dry-run)' : ''}`, {
+        source: 'tool',
+        status: 'ok',
+      });
+
+      // Capture post-action screen state so the model sees immediate feedback
+      let frame: CaptureFrame | undefined;
+      try {
+        frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+      } catch {
+        // Optional post-action frame
+      }
+
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: `Executed: ${summary} via ${outcome.driverUsed}`,
+        imageBase64: frame?.base64,
+        imageMime: frame?.mimeType,
+      };
+    }
+
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      ok: false,
+      output: `Unknown tool: ${call.name}`,
+    };
+  }
+
+  private awaitConfirmation(
+    call: ToolCall,
+    summary: string,
+    risk: PendingConfirmation['risk'],
+  ): Promise<ConfirmDecision> {
+    const settings = this.deps.getSettings();
+    const timeoutSec = settings.safety.confirmTimeoutSec;
+    const id = `cfm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    this.pendingConfirmation = {
+      id,
+      actionName: call.name,
+      summary,
+      risk,
+      toolCall: call,
+      createdAt: Date.now(),
+      expiresAt: timeoutSec > 0 ? Date.now() + timeoutSec * 1000 : undefined,
+    };
+    this.state = 'awaiting_confirm';
+    this.statusLine = `Review required: ${summary}`;
+    this.emit();
+
+    return new Promise<ConfirmDecision>((resolve) => {
+      this.confirmResolver = resolve;
+      if (timeoutSec > 0) {
+        this.confirmTimer = setTimeout(() => {
+          this.clearPendingConfirm('deny');
+        }, timeoutSec * 1000);
+      }
+    });
+  }
+
+  resolveConfirmation(id: string, decision: ConfirmDecision): void {
+    if (!this.pendingConfirmation || this.pendingConfirmation.id !== id) return;
+    this.clearPendingConfirm(decision);
+    if (decision !== 'deny' && this.state === 'awaiting_confirm') {
+      this.state = 'acting';
+      this.statusLine = 'Approved — continuing…';
+    }
+    this.emit();
+  }
+
+  private clearPendingConfirm(decision: ConfirmDecision): void {
+    if (this.confirmTimer) {
+      clearTimeout(this.confirmTimer);
+      this.confirmTimer = undefined;
+    }
+    const resolver = this.confirmResolver;
+    this.confirmResolver = undefined;
+    this.pendingConfirmation = undefined;
+    resolver?.(decision);
+  }
+
+  setMode(mode: SessionMode): void {
+    this.deps.updateSettings({ mode });
+    this.cursor = { ...this.cursor, mode };
+    this.addTranscript('system', `Switched to ${mode === 'teach' ? 'Teach (annotations only)' : 'Act (control enabled)'} mode.`);
+    this.emit();
+  }
+
+  async setInputMode(mode: 'voice' | 'text'): Promise<void> {
+    this.inputMode = mode;
+    if (mode === 'text') {
+      this.muted = true;
+      this.disconnectRealtime();
+      if (this.state === 'listening') {
+        this.state = 'paused';
+        this.statusLine = 'Text mode — mic muted';
+      }
+    } else {
+      this.muted = false;
+      const provider = this.getActiveProvider();
+      if (this.sessionStartedAt > 0 && isRealtimeProvider(provider) && !this.realtime) {
+        try {
+          await this.connectRealtime(provider);
+        } catch (err) {
+          this.lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (this.state === 'idle' || this.state === 'paused') {
+        this.state = 'listening';
+        this.statusLine = 'Voice mode — listening';
+      }
+    }
+    this.emit();
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (muted && this.state === 'listening') {
+      this.state = 'paused';
+      this.statusLine = 'Microphone muted';
+    } else if (!muted && this.inputMode === 'voice' && (this.state === 'paused' || this.state === 'idle')) {
+      this.state = 'listening';
+      this.statusLine = 'Listening';
+    }
+    this.emit();
+  }
+
+  setSpeeds(patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }): void {
+    this.deps.updateSettings(patch);
+    if (this.realtime && patch.modelSpeed) {
+      this.startFramePump();
+    }
+    this.emit();
+  }
+
+  setCursor(cursor: Partial<ActionCursorState>): void {
+    this.cursor = { ...this.cursor, ...cursor };
+    this.emit();
+  }
+
+  dismissAnnotation(id: string): void {
+    this.annotations = this.annotations.filter((a) => a.id !== id);
+    this.emit();
+  }
+
+  clearAnnotations(): void {
+    this.annotations = [];
+    this.emit();
+  }
+
+  sendAudioChunk(pcm16Base64: string): void {
+    if (this.muted || !this.realtime) return;
+    this.realtime.sendAudioChunk(pcm16Base64);
+  }
+
+  commitAudio(): void {
+    if (this.muted || !this.realtime) return;
+    this.realtime.commitAudio();
+  }
+}

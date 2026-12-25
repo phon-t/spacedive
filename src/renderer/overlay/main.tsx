@@ -1,0 +1,33 @@
+import { spaceDive } from '../lib/bridge';
+import type { SessionSnapshot } from '@shared/types';
+import { StrictMode, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import '../styles/tokens.css';
+import './overlay.css';
+import { OverlayLayer } from './OverlayLayer';
+
+function OverlayApp() {
+  const [snap, setSnap] = useState<SessionSnapshot | null>(null);
+
+  useEffect(() => {
+    void spaceDive.getSnapshot().then(setSnap);
+    return spaceDive.onSnapshot(setSnap);
+  }, []);
+
+  if (!snap) return null;
+
+  return (
+    <OverlayLayer
+      annotations={snap.annotations}
+      cursor={snap.cursor}
+      onDismiss={(id) => void spaceDive.dismissAnnotation(id)}
+      onHoverInteractive={(interactive) => void spaceDive.setOverlayInteractive(interactive)}
+    />
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <OverlayApp />
+  </StrictMode>,
+);

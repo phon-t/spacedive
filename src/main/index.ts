@@ -1,0 +1,251 @@
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from 'electron';
+import type {
+  ActionSpeed,
+  ConfirmDecision,
+  ModelSpeed,
+  ProviderProfile,
+  SessionMode,
+  SessionSnapshot,
+  SpaceDiveSettings,
+} from '../shared/types';
+import { AgentLoop } from './agent/loop';
+import { SpaceDiveStore } from './agent/store';
+import { captureScreenFrame, listDisplays, resolveDisplay } from './capture';
+import { DoubleEscapeDetector, HotkeyManager } from './hotkeys';
+import { ActionExecutor } from './input/executor';
+import { checkPermissions, openSystemPermissionSettings } from './permissions';
+import { testProviderConnection } from './providers/registry';
+import { createHudWindow, createOverlayWindow, createSettingsWindow, resizeHudWindow } from './windows';
+
+let hudWin: BrowserWindow | null = null;
+let overlayWin: BrowserWindow | null = null;
+let settingsWin: BrowserWindow | null = null;
+let tray: Tray | null = null;
+
+const hotkeys = new HotkeyManager();
+const doubleEsc = new DoubleEscapeDetector(1000);
+
+function broadcast(channel: string, ...args: unknown[]): void {
+  for (const win of [hudWin, overlayWin, settingsWin]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(channel, ...args);
+    }
+  }
+}
+
+function createTrayIcon(): Electron.NativeImage {
+  // Minimal 16x16 PNG data URI icon (crisp circle aperture mark)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+    <circle cx="16" cy="16" r="13" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+    <circle cx="16" cy="16" r="4.5" fill="#38bdf8"/>
+  </svg>`;
+  const img = nativeImage.createFromDataURL(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+  );
+  return img.resize({ width: 18, height: 18 });
+}
+
+const singleLock = app.requestSingleInstanceLock();
+if (!singleLock) {
+  app.quit();
+} else {
+  app.whenReady().then(() => {
+    const store = new SpaceDiveStore(app.getPath('userData'));
+    const executor = new ActionExecutor({
+      onCursorUpdate: (c) => loop.setCursor(c),
+      getPhysicalCursor: () => screen.getCursorScreenPoint(),
+    });
+
+    const loop = new AgentLoop({
+      getSettings: () => store.getSettings(),
+      updateSettings: (patch) => {
+        const next = store.updateSettings(patch);
+        broadcast('sd:settings', next);
+        return next;
+      },
+      getMemory: () => store.getMemory(),
+      captureFrame: (displayId, modelSpeed) => captureScreenFrame({ displayId, modelSpeed }),
+      resolveDisplay,
+      executor,
+      onSnapshot: (snap: SessionSnapshot) => broadcast('sd:snapshot', snap),
+      onAudioOutput: (pcm, rate) => broadcast('sd:audio-output', pcm, rate),
+      onSpeakText: (text) => broadcast('sd:speak-text', text),
+    });
+
+    const registerHotkeys = () => {
+      const s = store.getSettings();
+      hotkeys.register(s.hotkeys, {
+        onToggleSession: () => {
+          if (!hudWin || hudWin.isDestroyed()) return;
+          if (!hudWin.isVisible()) {
+            hudWin.show();
+            hudWin.focus();
+            void loop.startSession();
+          } else {
+            const snap = loop.getSnapshot();
+            if (snap.state === 'acting' || snap.state === 'thinking') {
+              loop.interrupt('Stopped by hotkey');
+            } else {
+              hudWin.focus();
+            }
+          }
+        },
+        onSwitchInputMode: () => {
+          const snap = loop.getSnapshot();
+          void loop.setInputMode(snap.inputMode === 'voice' ? 'text' : 'voice');
+        },
+        onToggleMute: () => {
+          const snap = loop.getSnapshot();
+          loop.setMuted(!snap.muted);
+        },
+        onClearOverlay: () => loop.clearAnnotations(),
+      });
+    };
+
+    const s = store.getSettings();
+    hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture);
+    overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture);
+
+    // Double-Escape detection in the HUD window
+    hudWin.webContents.on('before-input-event', (_event, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape') {
+        if (doubleEsc.recordPress()) {
+          loop.interrupt('Stopped (Esc × 2)');
+          broadcast('sd:trigger-escape');
+        }
+      }
+    });
+
+    const openSettings = () => {
+      if (settingsWin && !settingsWin.isDestroyed()) {
+        settingsWin.focus();
+        return;
+      }
+      settingsWin = createSettingsWindow();
+      settingsWin.on('closed', () => {
+        settingsWin = null;
+      });
+    };
+
+    // System tray
+    tray = new Tray(createTrayIcon());
+    tray.setToolTip('SpaceDive — Open Computer-Use Agent');
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        {
+          label: 'Show SpaceDive',
+          click: () => {
+            hudWin?.show();
+            hudWin?.focus();
+          },
+        },
+        { label: 'Clear Overlay', click: () => loop.clearAnnotations() },
+        { label: 'Stop Active Task', click: () => loop.interrupt('Stopped from tray') },
+        { type: 'separator' },
+        { label: 'Settings…', click: openSettings },
+        { type: 'separator' },
+        { label: 'Quit SpaceDive', click: () => app.quit() },
+      ]),
+    );
+    tray.on('click', () => {
+      if (!hudWin) return;
+      if (hudWin.isVisible()) hudWin.focus();
+      else hudWin.show();
+    });
+
+    registerHotkeys();
+
+    // IPC handlers
+    ipcMain.handle('sd:get-snapshot', () => loop.getSnapshot());
+    ipcMain.handle('sd:get-settings', () => store.getSettings());
+    ipcMain.handle('sd:update-settings', (_e, patch: Partial<SpaceDiveSettings>) => {
+      const prev = store.getSettings();
+      const next = store.updateSettings(patch);
+      if (patch.hotkeys && JSON.stringify(prev.hotkeys) !== JSON.stringify(next.hotkeys)) {
+        registerHotkeys();
+      }
+      if (patch.privacy?.excludeOverlayFromCapture !== undefined) {
+        hudWin?.setContentProtection(next.privacy.excludeOverlayFromCapture);
+        overlayWin?.setContentProtection(next.privacy.excludeOverlayFromCapture);
+      }
+      broadcast('sd:settings', next);
+      broadcast('sd:snapshot', loop.getSnapshot());
+      return next;
+    });
+    ipcMain.handle('sd:test-provider', (_e, profile: ProviderProfile) =>
+      testProviderConnection(profile),
+    );
+    ipcMain.handle('sd:list-displays', () => listDisplays());
+    ipcMain.handle('sd:get-permissions', async () => {
+      const cur = store.getSettings();
+      const backend = await executor.getBackendName(cur.inputDriver, cur.dryRun);
+      return checkPermissions(backend);
+    });
+    ipcMain.handle('sd:open-permission-settings', (_e, target: 'screen' | 'accessibility' | 'mic') =>
+      openSystemPermissionSettings(target),
+    );
+
+    ipcMain.handle('sd:start-session', () => loop.startSession());
+    ipcMain.handle('sd:stop-session', (_e, reason?: string) => loop.stopSession(reason));
+    ipcMain.handle('sd:send-user-text', (_e, text: string, source?: 'text' | 'voice') =>
+      loop.sendUserText(text, source),
+    );
+    ipcMain.handle('sd:interrupt', (_e, reason?: string) => loop.interrupt(reason));
+    ipcMain.handle('sd:set-mode', (_e, mode: SessionMode) => loop.setMode(mode));
+    ipcMain.handle('sd:set-input-mode', (_e, mode: 'voice' | 'text') => loop.setInputMode(mode));
+    ipcMain.handle('sd:set-muted', (_e, muted: boolean) => loop.setMuted(muted));
+    ipcMain.handle('sd:set-speeds', (_e, patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }) =>
+      loop.setSpeeds(patch),
+    );
+    ipcMain.handle('sd:resolve-confirm', (_e, id: string, decision: ConfirmDecision) =>
+      loop.resolveConfirmation(id, decision),
+    );
+
+    ipcMain.handle('sd:dismiss-annotation', (_e, id: string) => loop.dismissAnnotation(id));
+    ipcMain.handle('sd:clear-annotations', () => loop.clearAnnotations());
+    ipcMain.handle('sd:overlay-interactive', (_e, interactive: boolean) => {
+      overlayWin?.setIgnoreMouseEvents(!interactive, { forward: true });
+    });
+
+    ipcMain.handle('sd:send-audio-chunk', (_e, pcm: string) => loop.sendAudioChunk(pcm));
+    ipcMain.handle('sd:commit-audio', () => loop.commitAudio());
+
+    ipcMain.handle('sd:add-memory', (_e, text: string) => {
+      const m = store.addMemory(text);
+      broadcast('sd:snapshot', loop.getSnapshot());
+      return m;
+    });
+    ipcMain.handle('sd:delete-memory', (_e, id: string) => {
+      const m = store.deleteMemory(id);
+      broadcast('sd:snapshot', loop.getSnapshot());
+      return m;
+    });
+    ipcMain.handle('sd:reset-memory', () => {
+      const m = store.resetMemory();
+      broadcast('sd:snapshot', loop.getSnapshot());
+      return m;
+    });
+
+    ipcMain.handle('sd:open-settings', openSettings);
+    ipcMain.handle('sd:hide-hud', () => hudWin?.hide());
+    ipcMain.handle('sd:set-hud-expanded', (_e, expanded: boolean) => {
+      if (hudWin) resizeHudWindow(hudWin, expanded);
+    });
+
+    app.on('will-quit', () => {
+      hotkeys.unregisterAll();
+      void loop.stopSession('App quitting');
+    });
+
+    app.on('second-instance', () => {
+      hudWin?.show();
+      hudWin?.focus();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

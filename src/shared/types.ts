@@ -1,0 +1,362 @@
+export type Platform = 'darwin' | 'win32' | 'linux';
+
+export type SessionMode = 'act' | 'teach';
+
+export type SessionState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'acting'
+  | 'awaiting_confirm'
+  | 'paused'
+  | 'error';
+
+export type ActionSpeed = 'deliberate' | 'balanced' | 'fast';
+
+export type ModelSpeed = 'default' | 'fastest';
+
+export type ThemeMode = 'dark' | 'light';
+
+export type ProviderKind =
+  | 'openai-compatible'
+  | 'openai-realtime'
+  | 'anthropic'
+  | 'gemini'
+  | 'gemini-live';
+
+export interface ProviderProfile {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  fastestModel?: string;
+  voice?: string;
+  supportsVision: boolean;
+  supportsRealtimeVoice: boolean;
+  headers?: Record<string, string>;
+  /** Optional custom STT endpoint (OpenAI-compatible /audio/transcriptions). */
+  sttBaseUrl?: string;
+  sttApiKey?: string;
+  sttModel?: string;
+  /** Optional custom TTS endpoint (OpenAI-compatible /audio/speech). */
+  ttsBaseUrl?: string;
+  ttsApiKey?: string;
+  ttsModel?: string;
+  ttsVoice?: string;
+}
+
+export interface OverlayStyle {
+  noteBackground: string;
+  noteTextColor: string;
+  accentColor: string;
+  strokeWidth: number;
+  fontSize: number;
+}
+
+export interface HotkeyConfig {
+  toggleSession: string;
+  switchInputMode: string;
+  toggleMute: string;
+  clearOverlay: string;
+}
+
+export interface SafetyConfig {
+  confirmHighRisk: boolean;
+  /** Seconds before auto-cancelling (0 = wait indefinitely until human acts). */
+  confirmTimeoutSec: number;
+  /** Auto-pause execution if human moves mouse or presses a key. */
+  humanInputPriority: boolean;
+  /** Additional user-defined patterns that always require confirmation. */
+  customConfirmKeywords: string[];
+  /** Actions auto-approved for the rest of the session. */
+  sessionAllowedCategories: RiskCategory[];
+}
+
+export interface UsageBudgetConfig {
+  /** Soft cap in minutes per session (0 = unlimited). */
+  maxSessionMinutes: number;
+  /** Soft cap in tool steps per task (0 = unlimited). */
+  maxStepsPerTask: number;
+  /** Warn when reaching this fraction of the budget (0..1). */
+  warnThreshold: number;
+}
+
+export interface PrivacyConfig {
+  /** Never write screenshots or audio to disk (always true by default). */
+  ephemeralMediaOnly: boolean;
+  /** Keep text transcript in memory only for the current session. */
+  saveTranscriptHistory: boolean;
+  /** Exclude SpaceDive overlay windows from screen capture (enabled automatically where OS allows). */
+  excludeOverlayFromCapture: boolean;
+  /** App window titles to redact/skip capturing. */
+  blockedWindowPatterns: string[];
+}
+
+export interface MemoryItem {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface SpaceDiveSettings {
+  activeProviderId: string;
+  fallbackProviderId?: string;
+  providers: ProviderProfile[];
+  mode: SessionMode;
+  actionSpeed: ActionSpeed;
+  modelSpeed: ModelSpeed;
+  theme: ThemeMode;
+  customInstructions: string;
+  voiceEnabled: boolean;
+  autoSpeakReplies: boolean;
+  vadThreshold: number;
+  overlayStyle: OverlayStyle;
+  hotkeys: HotkeyConfig;
+  safety: SafetyConfig;
+  usage: UsageBudgetConfig;
+  privacy: PrivacyConfig;
+  inputDriver: 'auto' | 'native' | 'mock';
+  dryRun: boolean;
+  preferredDisplayId?: string;
+  frameDiffEnabled?: boolean;
+}
+
+export type RiskCategory =
+  | 'destructive_file'
+  | 'send_message'
+  | 'financial'
+  | 'publish_export'
+  | 'system_command'
+  | 'credential_sensitive'
+  | 'custom_rule';
+
+export interface RiskAssessment {
+  requiresConfirm: boolean;
+  level: 'low' | 'medium' | 'high';
+  category?: RiskCategory;
+  reason?: string;
+}
+
+export type AnnotationKind = 'pointer' | 'circle' | 'rect' | 'arrow' | 'path' | 'note' | 'spotlight';
+
+export interface StepEvent {
+  id: string;
+  label: string;
+  phase: 'observe' | 'plan' | 'act' | 'teach' | 'gate' | 'done';
+  status: 'running' | 'ok' | 'blocked' | 'error';
+  durationMs?: number;
+  timestamp: number;
+}
+
+export interface OverlayPoint {
+  x: number; // Normalized 0..1 relative to captured display
+  y: number; // Normalized 0..1 relative to captured display
+}
+
+export interface OverlayAnnotation {
+  id: string;
+  kind: AnnotationKind;
+  x: number; // Normalized 0..1
+  y: number; // Normalized 0..1
+  x2?: number; // For arrow/rect end
+  y2?: number;
+  radius?: number; // Normalized radius relative to min(width, height)
+  points?: OverlayPoint[]; // For freehand path
+  text?: string;
+  label?: string;
+  color?: string;
+  background?: string;
+  textColor?: string;
+  strokeWidth?: number;
+  createdAt: number;
+  expiresAt?: number;
+}
+
+export interface ActionCursorState {
+  visible: boolean;
+  x: number; // Normalized 0..1
+  y: number; // Normalized 0..1
+  label?: string;
+  clicking?: boolean;
+  dragging?: boolean;
+  mode: SessionMode;
+}
+
+export interface ComputerAction {
+  type:
+    | 'click'
+    | 'double_click'
+    | 'right_click'
+    | 'middle_click'
+    | 'move_mouse'
+    | 'drag'
+    | 'scroll'
+    | 'type_text'
+    | 'press_key'
+    | 'hotkey'
+    | 'wait';
+  /** Normalized 0..1 coordinates when targeting a point. */
+  x?: number;
+  y?: number;
+  endX?: number;
+  endY?: number;
+  dx?: number;
+  dy?: number;
+  text?: string;
+  key?: string;
+  keys?: string[];
+  durationMs?: number;
+  label?: string;
+}
+
+export interface PendingConfirmation {
+  id: string;
+  actionName: string;
+  summary: string;
+  risk: RiskAssessment;
+  toolCall: ToolCall;
+  createdAt: number;
+  expiresAt?: number;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ToolResult {
+  toolCallId: string;
+  name: string;
+  ok: boolean;
+  output: string;
+  imageBase64?: string;
+  imageMime?: string;
+}
+
+export interface TranscriptEntry {
+  id: string;
+  role: 'user' | 'assistant' | 'action' | 'system';
+  text: string;
+  timestamp: number;
+  source?: 'voice' | 'text' | 'tool';
+  status?: 'ok' | 'blocked' | 'paused' | 'error';
+}
+
+export interface SessionSnapshot {
+  sessionId: string;
+  state: SessionState;
+  mode: SessionMode;
+  inputMode: 'voice' | 'text';
+  muted: boolean;
+  speaking: boolean;
+  activeProviderName: string;
+  activeModel: string;
+  isRealtime: boolean;
+  actionSpeed: ActionSpeed;
+  modelSpeed: ModelSpeed;
+  stepCount: number;
+  elapsedSec: number;
+  lastLatencyMs?: number;
+  estimatedCostUsd?: number;
+  skippedFrames?: number;
+  overlayStyle: OverlayStyle;
+  lastError?: string;
+  pendingConfirmation?: PendingConfirmation;
+  statusLine: string;
+  budgetWarning?: string;
+  cursor: ActionCursorState;
+  annotations: OverlayAnnotation[];
+  transcript: TranscriptEntry[];
+  timeline?: StepEvent[];
+  memory: MemoryItem[];
+}
+
+export interface DisplayInfo {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  isPrimary: boolean;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface PermissionStatus {
+  platform: Platform;
+  displayServer: 'x11' | 'wayland' | 'aqua' | 'windows' | 'unknown';
+  screenRecording: 'granted' | 'denied' | 'not-determined' | 'unknown';
+  accessibility: 'granted' | 'denied' | 'unknown';
+  microphone: 'granted' | 'denied' | 'not-determined' | 'unknown';
+  inputBackend: string;
+  notes: string[];
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  detectedModels?: string[];
+}
+
+export interface CaptureFrame {
+  base64: string;
+  mimeType: 'image/jpeg' | 'image/png';
+  width: number;
+  height: number;
+  displayId: string;
+  capturedAt: number;
+  activeWindowTitle?: string;
+}
+
+export type ConfirmDecision = 'approve' | 'approve_session' | 'deny';
+
+export interface SpaceDiveAPI {
+  // State & settings
+  getSnapshot(): Promise<SessionSnapshot>;
+  getSettings(): Promise<SpaceDiveSettings>;
+  updateSettings(patch: Partial<SpaceDiveSettings>): Promise<SpaceDiveSettings>;
+  testProvider(profile: ProviderProfile): Promise<ConnectionTestResult>;
+  listDisplays(): Promise<DisplayInfo[]>;
+  getPermissions(): Promise<PermissionStatus>;
+  openPermissionSettings(target: 'screen' | 'accessibility' | 'mic'): Promise<void>;
+
+  // Session & steering
+  startSession(): Promise<void>;
+  stopSession(reason?: string): Promise<void>;
+  sendUserText(text: string, source?: 'text' | 'voice'): Promise<void>;
+  interrupt(reason?: string): Promise<void>;
+  setMode(mode: SessionMode): Promise<void>;
+  setInputMode(mode: 'voice' | 'text'): Promise<void>;
+  setMuted(muted: boolean): Promise<void>;
+  setSpeeds(patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }): Promise<void>;
+  resolveConfirmation(id: string, decision: ConfirmDecision): Promise<void>;
+
+  // Overlay controls
+  dismissAnnotation(id: string): Promise<void>;
+  clearAnnotations(): Promise<void>;
+  setOverlayInteractive(interactive: boolean): Promise<void>;
+
+  // Audio bridge (for Realtime/Live WS providers)
+  sendAudioChunk(pcm16Base64: string): Promise<void>;
+  commitAudio(): Promise<void>;
+
+  // Memory
+  addMemory(text: string): Promise<MemoryItem[]>;
+  deleteMemory(id: string): Promise<MemoryItem[]>;
+  resetMemory(): Promise<MemoryItem[]>;
+
+  // Window management
+  openSettings(): Promise<void>;
+  hideHud(): Promise<void>;
+  setHudExpanded(expanded: boolean): Promise<void>;
+
+  // Event subscriptions
+  onSnapshot(cb: (snapshot: SessionSnapshot) => void): () => void;
+  onSettings(cb: (settings: SpaceDiveSettings) => void): () => void;
+  onAudioOutput(cb: (pcm16Base64: string, sampleRate: number) => void): () => void;
+  onSpeakText(cb: (text: string) => void): () => void;
+  onTriggerEscape(cb: () => void): () => void;
+}

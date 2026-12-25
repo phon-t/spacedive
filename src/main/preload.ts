@@ -1,0 +1,74 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  ActionSpeed,
+  ConfirmDecision,
+  ModelSpeed,
+  ProviderProfile,
+  SessionMode,
+  SessionSnapshot,
+  SpaceDiveAPI,
+  SpaceDiveSettings,
+} from '../shared/types';
+
+const api: SpaceDiveAPI = {
+  getSnapshot: () => ipcRenderer.invoke('sd:get-snapshot'),
+  getSettings: () => ipcRenderer.invoke('sd:get-settings'),
+  updateSettings: (patch: Partial<SpaceDiveSettings>) => ipcRenderer.invoke('sd:update-settings', patch),
+  testProvider: (profile: ProviderProfile) => ipcRenderer.invoke('sd:test-provider', profile),
+  listDisplays: () => ipcRenderer.invoke('sd:list-displays'),
+  getPermissions: () => ipcRenderer.invoke('sd:get-permissions'),
+  openPermissionSettings: (target) => ipcRenderer.invoke('sd:open-permission-settings', target),
+
+  startSession: () => ipcRenderer.invoke('sd:start-session'),
+  stopSession: (reason?: string) => ipcRenderer.invoke('sd:stop-session', reason),
+  sendUserText: (text: string, source?: 'text' | 'voice') => ipcRenderer.invoke('sd:send-user-text', text, source),
+  interrupt: (reason?: string) => ipcRenderer.invoke('sd:interrupt', reason),
+  setMode: (mode: SessionMode) => ipcRenderer.invoke('sd:set-mode', mode),
+  setInputMode: (mode: 'voice' | 'text') => ipcRenderer.invoke('sd:set-input-mode', mode),
+  setMuted: (muted: boolean) => ipcRenderer.invoke('sd:set-muted', muted),
+  setSpeeds: (patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }) => ipcRenderer.invoke('sd:set-speeds', patch),
+  resolveConfirmation: (id: string, decision: ConfirmDecision) => ipcRenderer.invoke('sd:resolve-confirm', id, decision),
+
+  dismissAnnotation: (id: string) => ipcRenderer.invoke('sd:dismiss-annotation', id),
+  clearAnnotations: () => ipcRenderer.invoke('sd:clear-annotations'),
+  setOverlayInteractive: (interactive: boolean) => ipcRenderer.invoke('sd:overlay-interactive', interactive),
+
+  sendAudioChunk: (pcm16Base64: string) => ipcRenderer.invoke('sd:send-audio-chunk', pcm16Base64),
+  commitAudio: () => ipcRenderer.invoke('sd:commit-audio'),
+
+  addMemory: (text: string) => ipcRenderer.invoke('sd:add-memory', text),
+  deleteMemory: (id: string) => ipcRenderer.invoke('sd:delete-memory', id),
+  resetMemory: () => ipcRenderer.invoke('sd:reset-memory'),
+
+  openSettings: () => ipcRenderer.invoke('sd:open-settings'),
+  hideHud: () => ipcRenderer.invoke('sd:hide-hud'),
+  setHudExpanded: (expanded: boolean) => ipcRenderer.invoke('sd:set-hud-expanded', expanded),
+
+  onSnapshot: (cb: (snapshot: SessionSnapshot) => void) => {
+    const listener = (_: unknown, snap: SessionSnapshot) => cb(snap);
+    ipcRenderer.on('sd:snapshot', listener);
+    return () => ipcRenderer.removeListener('sd:snapshot', listener);
+  },
+  onSettings: (cb: (settings: SpaceDiveSettings) => void) => {
+    const listener = (_: unknown, s: SpaceDiveSettings) => cb(s);
+    ipcRenderer.on('sd:settings', listener);
+    return () => ipcRenderer.removeListener('sd:settings', listener);
+  },
+  onAudioOutput: (cb: (pcm16Base64: string, sampleRate: number) => void) => {
+    const listener = (_: unknown, pcm: string, rate: number) => cb(pcm, rate);
+    ipcRenderer.on('sd:audio-output', listener);
+    return () => ipcRenderer.removeListener('sd:audio-output', listener);
+  },
+  onSpeakText: (cb: (text: string) => void) => {
+    const listener = (_: unknown, text: string) => cb(text);
+    ipcRenderer.on('sd:speak-text', listener);
+    return () => ipcRenderer.removeListener('sd:speak-text', listener);
+  },
+  onTriggerEscape: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('sd:trigger-escape', listener);
+    return () => ipcRenderer.removeListener('sd:trigger-escape', listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('spacedive', api);

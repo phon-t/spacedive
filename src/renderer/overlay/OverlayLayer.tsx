@@ -1,0 +1,319 @@
+import type { ActionCursorState, OverlayAnnotation } from '@shared/types';
+import { X } from 'lucide-react';
+import { useState } from 'react';
+
+interface OverlayLayerProps {
+  annotations: OverlayAnnotation[];
+  cursor: ActionCursorState;
+  onDismiss: (id: string) => void;
+  onHoverInteractive?: (interactive: boolean) => void;
+}
+
+export function OverlayLayer({
+  annotations,
+  cursor,
+  onDismiss,
+  onHoverInteractive,
+}: OverlayLayerProps) {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const handleEnter = (id: string) => {
+    setHoveredId(id);
+    onHoverInteractive?.(true);
+  };
+  const handleLeave = () => {
+    setHoveredId(null);
+    onHoverInteractive?.(false);
+  };
+
+  return (
+    <div className="sd-overlay-root" aria-live="polite">
+      {/* Vector drawing layer (circles, rects, arrows, freehand paths) */}
+      <svg className="sd-overlay-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+        <defs>
+          <marker
+            id="sd-arrow-head"
+            markerWidth="10"
+            markerHeight="10"
+            refX="7"
+            refY="3.5"
+            orient="auto"
+            markerUnits="strokeWidth"
+          >
+            <polygon points="0 0, 8 3.5, 0 7" fill="context-stroke" />
+          </marker>
+        </defs>
+
+        {annotations.map((ann) => {
+          const stroke = ann.color || '#38bdf8';
+          const sw = ann.strokeWidth || 3;
+
+          if (ann.kind === 'rect' && ann.x2 !== undefined && ann.y2 !== undefined) {
+            const x = Math.min(ann.x, ann.x2) * 1000;
+            const y = Math.min(ann.y, ann.y2) * 1000;
+            const w = Math.abs(ann.x2 - ann.x) * 1000;
+            const h = Math.abs(ann.y2 - ann.y) * 1000;
+            return (
+              <rect
+                key={ann.id}
+                className="sd-ann-enter"
+                x={x}
+                y={y}
+                width={w}
+                height={h}
+                rx="8"
+                fill={stroke}
+                fillOpacity="0.08"
+                stroke={stroke}
+                strokeWidth={sw}
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          }
+
+          if (ann.kind === 'arrow' && ann.x2 !== undefined && ann.y2 !== undefined) {
+            return (
+              <line
+                key={ann.id}
+                className="sd-ann-enter"
+                x1={ann.x * 1000}
+                y1={ann.y * 1000}
+                x2={ann.x2 * 1000}
+                y2={ann.y2 * 1000}
+                stroke={stroke}
+                strokeWidth={sw}
+                vectorEffect="non-scaling-stroke"
+                markerEnd="url(#sd-arrow-head)"
+              />
+            );
+          }
+
+          if (ann.kind === 'path' && ann.points && ann.points.length > 1) {
+            const d = ann.points
+              .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x * 1000} ${p.y * 1000}`)
+              .join(' ');
+            return (
+              <path
+                key={ann.id}
+                className="sd-ann-enter"
+                d={d}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={sw}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          }
+
+          return null;
+        })}
+      </svg>
+
+      {/* Aspect-locked circles + interactive HTML notes, pointers, and dismiss handles */}
+      {annotations.map((ann) => {
+        const isHovered = hoveredId === ann.id;
+        const left = `${Math.min(92, Math.max(2, ann.x * 100))}%`;
+        const top = `${Math.min(90, Math.max(4, ann.y * 100))}%`;
+
+        if (ann.kind === 'spotlight') {
+          const diamVmin = Math.max(10, Math.min(54, (ann.radius ?? 0.075) * 200));
+          const stroke = ann.color || '#38bdf8';
+          return (
+            <div
+              key={ann.id}
+              className="sd-spotlight-wrap sd-ann-enter"
+              style={{
+                left,
+                top,
+                width: `${diamVmin}vmin`,
+                height: `${diamVmin}vmin`,
+                borderColor: stroke,
+              }}
+              onMouseEnter={() => handleEnter(ann.id)}
+              onMouseLeave={handleLeave}
+            >
+              <span className="sd-spotlight-ring" style={{ borderColor: stroke }} />
+              {ann.label && (
+                <span className="sd-circle-tag" style={{ borderColor: stroke }}>
+                  {ann.label}
+                </span>
+              )}
+              <button
+                type="button"
+                className="sd-dismiss-btn always-subtle"
+                onClick={() => {
+                  onDismiss(ann.id);
+                  onHoverInteractive?.(false);
+                }}
+                aria-label={`Dismiss spotlight ${ann.label || ''}`}
+                title="Dismiss spotlight"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+            </div>
+          );
+        }
+
+        if (ann.kind === 'circle') {
+          const diamVmin = Math.max(7, Math.min(48, (ann.radius ?? 0.05) * 200));
+          const stroke = ann.color || '#38bdf8';
+          return (
+            <div
+              key={ann.id}
+              className="sd-circle-wrap sd-ann-enter"
+              style={{
+                left,
+                top,
+                width: `${diamVmin}vmin`,
+                height: `${diamVmin}vmin`,
+                borderColor: stroke,
+                borderWidth: `${ann.strokeWidth || 3}px`,
+                backgroundColor: `${stroke}16`,
+              }}
+              onMouseEnter={() => handleEnter(ann.id)}
+              onMouseLeave={handleLeave}
+            >
+              <button
+                type="button"
+                className={`sd-dismiss-btn always-subtle ${isHovered ? 'visible' : ''}`}
+                onClick={() => {
+                  onDismiss(ann.id);
+                  onHoverInteractive?.(false);
+                }}
+                aria-label={`Remove ${ann.label || 'circle'}`}
+                title="Remove drawing"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+              {ann.label && (
+                <span className="sd-circle-tag" style={{ borderColor: stroke }}>
+                  {ann.label}
+                </span>
+              )}
+            </div>
+          );
+        }
+
+        if (ann.kind === 'note') {
+          return (
+            <div
+              key={ann.id}
+              className="sd-note sd-ann-enter"
+              style={{
+                left,
+                top,
+                background: ann.background || '#131820',
+                color: ann.textColor || '#f3f6fb',
+                borderColor: ann.color || '#38bdf8',
+              }}
+              onMouseEnter={() => handleEnter(ann.id)}
+              onMouseLeave={handleLeave}
+            >
+              <button
+                type="button"
+                className={`sd-dismiss-btn ${isHovered ? 'visible' : ''}`}
+                onClick={() => {
+                  onDismiss(ann.id);
+                  onHoverInteractive?.(false);
+                }}
+                aria-label="Dismiss note"
+                title="Dismiss note"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+              <span className="sd-note-text">{ann.text}</span>
+            </div>
+          );
+        }
+
+        if (ann.kind === 'pointer') {
+          return (
+            <div
+              key={ann.id}
+              className="sd-pointer-beacon sd-ann-enter"
+              style={{ left, top, color: ann.color || '#38bdf8' }}
+              onMouseEnter={() => handleEnter(ann.id)}
+              onMouseLeave={handleLeave}
+            >
+              <span className="sd-pointer-ring" />
+              <span className="sd-pointer-dot" />
+              {ann.label && <span className="sd-pointer-label">{ann.label}</span>}
+              <button
+                type="button"
+                className={`sd-dismiss-btn ${isHovered ? 'visible' : ''}`}
+                onClick={() => {
+                  onDismiss(ann.id);
+                  onHoverInteractive?.(false);
+                }}
+                aria-label="Dismiss pointer"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+            </div>
+          );
+        }
+
+        // Rect/arrow label badge with hover X dismiss in upper-left
+        if (ann.label || ann.kind === 'rect') {
+          return (
+            <div
+              key={`${ann.id}_lbl`}
+              className="sd-shape-anchor"
+              style={{ left, top }}
+              onMouseEnter={() => handleEnter(ann.id)}
+              onMouseLeave={handleLeave}
+            >
+              <button
+                type="button"
+                className={`sd-dismiss-btn always-subtle ${isHovered ? 'visible' : ''}`}
+                onClick={() => {
+                  onDismiss(ann.id);
+                  onHoverInteractive?.(false);
+                }}
+                aria-label={`Remove ${ann.label || ann.kind}`}
+                title="Remove drawing"
+              >
+                <X size={11} strokeWidth={2.5} />
+              </button>
+              {ann.label && (
+                <span
+                  className="sd-shape-tag"
+                  style={{ borderColor: ann.color || '#38bdf8' }}
+                >
+                  {ann.label}
+                </span>
+              )}
+            </div>
+          );
+        }
+
+        return null;
+      })}
+
+      {/* Animated AI Action Cursor */}
+      {cursor.visible && (
+        <div
+          className={`sd-ai-cursor ${cursor.clicking ? 'clicking' : ''} ${cursor.mode === 'teach' ? 'teach' : ''}`}
+          style={{
+            left: `${cursor.x * 100}%`,
+            top: `${cursor.y * 100}%`,
+          }}
+        >
+          <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
+            <path
+              d="M2.5 2L17.5 11.2L10.3 12.6L7.2 19.5L2.5 2Z"
+              fill={cursor.mode === 'teach' ? '#f59e0b' : '#38bdf8'}
+              stroke="#0b0f14"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {cursor.clicking && <span className="sd-click-ripple" />}
+          {cursor.label && <span className="sd-cursor-pill">{cursor.label}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
