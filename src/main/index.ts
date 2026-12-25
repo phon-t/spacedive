@@ -32,16 +32,20 @@ let tray: Tray | null = null;
 const hotkeys = new HotkeyManager();
 const doubleEsc = new DoubleEscapeDetector(1000);
 
+function alive(win: BrowserWindow | null): win is BrowserWindow {
+  return !!win && !win.isDestroyed();
+}
+
 function broadcast(channel: string, ...args: unknown[]): void {
   for (const win of [hudWin, overlayWin, settingsWin]) {
-    if (win && !win.isDestroyed()) {
+    if (alive(win) && !win.webContents.isDestroyed()) {
       win.webContents.send(channel, ...args);
     }
   }
 }
 
 function resetOverlayClickThrough(): void {
-  if (overlayWin && !overlayWin.isDestroyed()) {
+  if (alive(overlayWin)) {
     overlayWin.setIgnoreMouseEvents(true, { forward: true });
   }
 }
@@ -109,17 +113,17 @@ if (!singleLock) {
       const s = store.getSettings();
       const { failed } = hotkeys.register(s.hotkeys, {
         onToggleSession: () => {
-          if (!hudWin || hudWin.isDestroyed()) return;
-          if (!hudWin.isVisible()) {
-            hudWin.show();
-            hudWin.focus();
+          const hud = ensureHud();
+          if (!hud.isVisible()) {
+            hud.show();
+            hud.focus();
             void loop.startSession();
           } else {
             const snap = loop.getSnapshot();
             if (snap.state === 'acting' || snap.state === 'thinking' || snap.state === 'awaiting_confirm') {
               loop.interrupt('Stopped by hotkey');
             } else {
-              hudWin.focus();
+              hud.focus();
             }
           }
         },
@@ -136,9 +140,33 @@ if (!singleLock) {
       loop.setFailedHotkeys(failed);
     };
 
+    const attachHudInput = (win: BrowserWindow) => {
+      win.webContents.on('before-input-event', (_event, input) => {
+        if (input.type === 'keyDown' && input.key === 'Escape' && !input.isAutoRepeat) {
+          if (doubleEsc.recordPress()) {
+            loop.interrupt('Stopped (Esc × 2)');
+            broadcast('sd:trigger-escape');
+          }
+        }
+      });
+    };
+
     const s = store.getSettings();
     overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture, s.preferredDisplayId);
+    overlayWin.on('closed', () => { overlayWin = null; });
     hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture);
+    hudWin.on('closed', () => { hudWin = null; });
+
+    // Recreate the HUD if it was closed (Alt+F4 / OS close) so tray,
+    // hotkey and second-instance handlers never touch a destroyed window.
+    const ensureHud = (): BrowserWindow => {
+      if (!alive(hudWin)) {
+        hudWin = createHudWindow(store.getSettings().privacy.excludeOverlayFromCapture);
+        hudWin.on('closed', () => { hudWin = null; });
+        attachHudInput(hudWin);
+      }
+      return hudWin;
+    };
 
     // Keep overlay synced to display geometry changes & hotplugging.
     const resyncOverlay = () => {
@@ -150,17 +178,10 @@ if (!singleLock) {
     screen.on('display-removed', resyncOverlay);
 
     // Ignore key auto-repeat so holding Escape never false-triggers Esc x2.
-    hudWin.webContents.on('before-input-event', (_event, input) => {
-      if (input.type === 'keyDown' && input.key === 'Escape' && !input.isAutoRepeat) {
-        if (doubleEsc.recordPress()) {
-          loop.interrupt('Stopped (Esc × 2)');
-          broadcast('sd:trigger-escape');
-        }
-      }
-    });
+    attachHudInput(hudWin);
 
     const openSettings = () => {
-      if (settingsWin && !settingsWin.isDestroyed()) {
+      if (alive(settingsWin)) {
         settingsWin.focus();
         return;
       }
@@ -174,7 +195,7 @@ if (!singleLock) {
     tray.setToolTip('SpaceDive — Open Computer-Use Agent');
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: 'Show SpaceDive', click: () => { hudWin?.show(); hudWin?.focus(); } },
+        { label: 'Show SpaceDive', click: () => { const hud = ensureHud(); hud.show(); hud.focus(); } },
         { label: 'Clear Overlay', click: () => loop.clearAnnotations() },
         { label: 'Stop Active Task', click: () => loop.interrupt('Stopped from tray') },
         { type: 'separator' },
@@ -184,9 +205,9 @@ if (!singleLock) {
       ]),
     );
     tray.on('click', () => {
-      if (!hudWin) return;
-      if (hudWin.isVisible()) hudWin.focus();
-      else hudWin.show();
+      const hud = ensureHud();
+      if (hud.isVisible()) hud.focus();
+      else hud.show();
     });
 
     registerHotkeys();
@@ -209,8 +230,8 @@ if (!singleLock) {
         executor.resetCursorBaseline();
       }
       if (patch.privacy?.excludeOverlayFromCapture !== undefined) {
-        hudWin?.setContentProtection(next.privacy.excludeOverlayFromCapture);
-        overlayWin?.setContentProtection(next.privacy.excludeOverlayFromCapture);
+        if (alive(hudWin)) hudWin.setContentProtection(next.privacy.excludeOverlayFromCapture);
+        if (alive(overlayWin)) overlayWin.setContentProtection(next.privacy.excludeOverlayFromCapture);
       }
       broadcast('sd:settings', next);
       broadcast('sd:snapshot', loop.getSnapshot());
@@ -255,7 +276,7 @@ if (!singleLock) {
     ipcMain.handle('sd:dismiss-annotation', (_e, id: string) => loop.dismissAnnotation(id));
     ipcMain.handle('sd:clear-annotations', () => loop.clearAnnotations());
     ipcMain.handle('sd:overlay-interactive', (_e, interactive: boolean) => {
-      overlayWin?.setIgnoreMouseEvents(!interactive, { forward: true });
+      if (alive(overlayWin)) overlayWin.setIgnoreMouseEvents(!interactive, { forward: true });
     });
 
     ipcMain.handle('sd:send-audio-chunk', (_e, pcm: string) => loop.sendAudioChunk(pcm));
@@ -278,22 +299,25 @@ if (!singleLock) {
     });
 
     ipcMain.handle('sd:open-settings', openSettings);
-    ipcMain.handle('sd:hide-hud', () => hudWin?.hide());
+    ipcMain.handle('sd:hide-hud', () => { if (alive(hudWin)) hudWin.hide(); });
     ipcMain.handle('sd:set-hud-expanded', (_e, expanded: boolean) => {
-      if (hudWin) resizeHudHeight(hudWin, expanded ? 480 : 74);
+      if (alive(hudWin)) resizeHudHeight(hudWin, expanded ? 480 : 74);
     });
     ipcMain.handle('sd:set-hud-height', (_e, heightPx: number) => {
-      if (hudWin) resizeHudHeight(hudWin, heightPx);
+      if (alive(hudWin)) resizeHudHeight(hudWin, heightPx);
     });
 
     app.on('will-quit', () => {
       hotkeys.unregisterAll();
+      if (tray && !tray.isDestroyed()) tray.destroy();
+      tray = null;
       void loop.stopSession('App quitting');
     });
 
     app.on('second-instance', () => {
-      hudWin?.show();
-      hudWin?.focus();
+      const hud = ensureHud();
+      hud.show();
+      hud.focus();
     });
   });
 
