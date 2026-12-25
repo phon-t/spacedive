@@ -1,9 +1,9 @@
-import { BUILTIN_MACROS } from '@shared/macros';
 import {
   ACTION_SPEED_PROFILES,
   MODEL_SPEED_PROFILES,
   NOTE_COLOR_PRESETS,
 } from '@shared/defaults';
+import { BUILTIN_MACROS } from '@shared/macros';
 import { extractAskBeforePhrases } from '@shared/safety';
 import type {
   ActionSpeed,
@@ -14,11 +14,15 @@ import type {
   PermissionStatus,
   ProviderKind,
   ProviderProfile,
+  ReplyMode,
   SpaceDiveSettings,
 } from '@shared/types';
 import {
   Brain,
   CheckCircle2,
+  ExternalLink,
+  Eye,
+  EyeOff,
   Gauge,
   KeyRound,
   Lock,
@@ -29,15 +33,20 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { spaceDive } from '../lib/bridge';
 
 type TabId = 'providers' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
+
+function isLocalUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i.test(url.trim());
+}
 
 export function SettingsApp() {
   const [tab, setTab] = useState<TabId>('providers');
   const [settings, setSettings] = useState<SpaceDiveSettings | null>(null);
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
+  const [showKey, setShowKey] = useState(false);
   const [testState, setTestState] = useState<Record<string, ConnectionTestResult | 'loading'>>({});
   const [memory, setMemory] = useState<MemoryItem[]>([]);
   const [newMemory, setNewMemory] = useState('');
@@ -45,6 +54,8 @@ export function SettingsApp() {
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [savedToast, setSavedToast] = useState('');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     void spaceDive.getSettings().then((s) => {
@@ -55,28 +66,59 @@ export function SettingsApp() {
     void spaceDive.getSnapshot().then((snap) => setMemory(snap.memory));
     void spaceDive.getPermissions().then(setPermissions);
     void spaceDive.listDisplays().then(setDisplays);
+
+    const offSettings = spaceDive.onSettings((s) => {
+      setSettings(s);
+      document.documentElement.setAttribute('data-theme', s.theme);
+    });
+    const offSnap = spaceDive.onSnapshot((snap) => setMemory(snap.memory));
+    return () => {
+      offSettings();
+      offSnap();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, []);
 
   if (!settings) return null;
 
   const flashSaved = (msg = 'Saved') => {
     setSavedToast(msg);
-    setTimeout(() => setSavedToast(''), 1400);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setSavedToast(''), 1400);
   };
 
-  const commit = async (patch: Partial<SpaceDiveSettings>, msg?: string) => {
+  const commit = async (patch: Partial<SpaceDiveSettings>, msg = 'Saved') => {
     const next = await spaceDive.updateSettings(patch);
     setSettings(next);
     document.documentElement.setAttribute('data-theme', next.theme);
-    if (msg !== '') flashSaved(msg);
+    if (msg) flashSaved(msg);
+  };
+
+  const commitDebounced = (patch: Partial<SpaceDiveSettings>, msg = 'Saved') => {
+    setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      void commit(patch, msg);
+    }, 350);
   };
 
   const selectedProvider =
     settings.providers.find((p) => p.id === selectedProviderId) ?? settings.providers[0];
 
-  const updateProvider = async (id: string, patch: Partial<ProviderProfile>) => {
+  const updateProvider = (id: string, patch: Partial<ProviderProfile>, debounce = false) => {
+    // Clear stale test status whenever connection parameters change.
+    if ('apiKey' in patch || 'baseUrl' in patch || 'model' in patch || 'kind' in patch) {
+      setTestState((prev) => {
+        if (!(id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
+    }
     const providers = settings.providers.map((p) => (p.id === id ? { ...p, ...patch } : p));
-    await commit({ providers }, 'Updated provider');
+    if (debounce) commitDebounced({ providers }, 'Updated');
+    else void commit({ providers }, 'Updated');
   };
 
   const addCustomProvider = async () => {
@@ -87,9 +129,10 @@ export function SettingsApp() {
       kind: 'openai-compatible',
       baseUrl: 'https://api.example.com/v1',
       apiKey: '',
-      model: 'gpt-4o-mini',
+      model: '',
       supportsVision: true,
       supportsRealtimeVoice: false,
+      setupHint: 'Enter your OpenAI-compatible Base URL and API key, then click Test to fetch models.',
     };
     await commit({ providers: [...settings.providers, next] }, 'Added provider');
     setSelectedProviderId(id);
@@ -100,7 +143,11 @@ export function SettingsApp() {
     const remaining = settings.providers.filter((p) => p.id !== id);
     const activeProviderId =
       settings.activeProviderId === id ? remaining[0].id : settings.activeProviderId;
-    await commit({ providers: remaining, activeProviderId }, 'Removed provider');
+    const fallbackProviderId =
+      settings.fallbackProviderId === id || settings.fallbackProviderId === activeProviderId
+        ? undefined
+        : settings.fallbackProviderId;
+    await commit({ providers: remaining, activeProviderId, fallbackProviderId }, 'Removed provider');
     setSelectedProviderId(activeProviderId);
   };
 
@@ -109,6 +156,20 @@ export function SettingsApp() {
     const res = await spaceDive.testProvider(profile);
     setTestState((prev) => ({ ...prev, [profile.id]: res }));
   };
+
+  const selectedTest = testState[selectedProvider.id];
+  const detectedModels =
+    selectedTest && selectedTest !== 'loading' ? (selectedTest.detectedModels ?? []) : [];
+
+  const fallbackProvider = settings.fallbackProviderId
+    ? settings.providers.find((p) => p.id === settings.fallbackProviderId)
+    : undefined;
+  const fallbackWarn =
+    fallbackProvider && !fallbackProvider.apiKey.trim() && !isLocalUrl(fallbackProvider.baseUrl)
+      ? `Warning: "${fallbackProvider.name}" has no API key configured.`
+      : fallbackProvider && fallbackProvider.kind === 'openai-realtime' && !fallbackProvider.companionModel
+        ? `Warning: realtime-only failover requires a companion REST model.`
+        : '';
 
   const extractedRules = extractAskBeforePhrases(settings.customInstructions);
 
@@ -120,6 +181,13 @@ export function SettingsApp() {
     { id: 'instructions', label: 'Instructions & Memory', icon: <Brain size={15} /> },
     { id: 'privacy', label: 'System & Privacy', icon: <Lock size={15} /> },
   ];
+
+  const keyBadge = (p: ProviderProfile) => {
+    if (p.apiKeyFromEnv) return { text: 'Env', cls: 'env' };
+    if (p.apiKey.trim()) return { text: 'Key set', cls: 'ok' };
+    if (isLocalUrl(p.baseUrl)) return { text: 'Local', cls: 'local' };
+    return null;
+  };
 
   return (
     <div className="st-layout">
@@ -160,8 +228,8 @@ export function SettingsApp() {
               <div>
                 <h1>Providers &amp; Model APIs</h1>
                 <p>
-                  Connect any cloud or local model — OpenAI, Gemini Live, Anthropic, OpenRouter,
-                  Ollama, LM Studio, vLLM, or any OpenAI-compatible HTTP endpoint.
+                  Updated for December 2026 models. Paste any key, click <strong>Test</strong> to
+                  fetch live available models, or add any custom OpenAI-compatible server.
                 </p>
               </div>
               <button type="button" className="st-btn accent" onClick={() => void addCustomProvider()}>
@@ -174,18 +242,25 @@ export function SettingsApp() {
                 {settings.providers.map((p) => {
                   const isActive = settings.activeProviderId === p.id;
                   const isSelected = selectedProvider.id === p.id;
+                  const kb = keyBadge(p);
                   return (
                     <button
                       key={p.id}
                       type="button"
                       className={`st-provider-row ${isSelected ? 'selected' : ''}`}
-                      onClick={() => setSelectedProviderId(p.id)}
+                      onClick={() => {
+                        setSelectedProviderId(p.id);
+                        setShowKey(false);
+                      }}
                     >
                       <div className="st-provider-row-top">
                         <span className="st-provider-name">{p.name}</span>
                         {isActive && <span className="st-active-dot">Active</span>}
                       </div>
-                      <span className="st-provider-meta mono">{p.model}</span>
+                      <div className="st-provider-row-bot">
+                        <span className="st-provider-meta mono">{p.model || '(click Test)'}</span>
+                        {kb && <span className={`st-key-pill ${kb.cls}`}>{kb.text}</span>}
+                      </div>
                     </button>
                   );
                 })}
@@ -211,14 +286,25 @@ export function SettingsApp() {
                       className="st-btn ghost"
                       onClick={() => void handleTest(selectedProvider)}
                     >
-                      <RefreshCw size={13} /> Test
+                      <RefreshCw size={13} /> Test &amp; Fetch Models
                     </button>
+                    {selectedProvider.docsUrl && (
+                      <button
+                        type="button"
+                        className="st-btn ghost"
+                        onClick={() => void spaceDive.openExternal(selectedProvider.docsUrl!)}
+                        title="Open API keys / docs page"
+                      >
+                        <ExternalLink size={13} />
+                      </button>
+                    )}
                     {settings.providers.length > 1 && (
                       <button
                         type="button"
                         className="st-btn ghost danger"
                         onClick={() => void deleteProvider(selectedProvider.id)}
                         title="Delete provider"
+                        aria-label="Delete provider"
                       >
                         <Trash2 size={13} />
                       </button>
@@ -226,32 +312,35 @@ export function SettingsApp() {
                   </div>
                 </div>
 
-                {testState[selectedProvider.id] && (
+                {selectedProvider.setupHint && (
+                  <p className="st-setup-hint">{selectedProvider.setupHint}</p>
+                )}
+
+                {selectedTest && (
                   <div
                     className={`st-test-banner ${
-                      testState[selectedProvider.id] === 'loading'
+                      selectedTest === 'loading'
                         ? 'loading'
-                        : (testState[selectedProvider.id] as ConnectionTestResult).ok
-                          ? 'ok'
+                        : selectedTest.ok
+                          ? selectedTest.modelFound === false
+                            ? 'warn'
+                            : 'ok'
                           : 'err'
                     }`}
                   >
-                    {testState[selectedProvider.id] === 'loading' ? (
-                      'Testing connection…'
-                    ) : (testState[selectedProvider.id] as ConnectionTestResult).ok ? (
+                    {selectedTest === 'loading' ? (
+                      'Testing connection & fetching available models…'
+                    ) : selectedTest.ok ? (
                       <>
                         <CheckCircle2 size={14} />
                         <span>
-                          {(testState[selectedProvider.id] as ConnectionTestResult).message} (
-                          {(testState[selectedProvider.id] as ConnectionTestResult).latencyMs}ms)
+                          {selectedTest.message} ({selectedTest.latencyMs}ms)
                         </span>
                       </>
                     ) : (
                       <>
                         <XCircle size={14} />
-                        <span>
-                          {(testState[selectedProvider.id] as ConnectionTestResult).message}
-                        </span>
+                        <span>{selectedTest.message}</span>
                       </>
                     )}
                   </div>
@@ -263,7 +352,7 @@ export function SettingsApp() {
                     <input
                       type="text"
                       value={selectedProvider.name}
-                      onChange={(e) => void updateProvider(selectedProvider.id, { name: e.target.value })}
+                      onChange={(e) => updateProvider(selectedProvider.id, { name: e.target.value }, true)}
                     />
                   </label>
 
@@ -272,7 +361,7 @@ export function SettingsApp() {
                     <select
                       value={selectedProvider.kind}
                       onChange={(e) =>
-                        void updateProvider(selectedProvider.id, {
+                        updateProvider(selectedProvider.id, {
                           kind: e.target.value as ProviderKind,
                           supportsRealtimeVoice:
                             e.target.value === 'openai-realtime' || e.target.value === 'gemini-live',
@@ -281,8 +370,8 @@ export function SettingsApp() {
                     >
                       <option value="openai-compatible">OpenAI-Compatible (REST)</option>
                       <option value="openai-realtime">OpenAI Realtime (Live WS)</option>
-                      <option value="gemini-live">Google Gemini Live (WS)</option>
                       <option value="gemini">Google Gemini (REST)</option>
+                      <option value="gemini-live">Google Gemini Live (WS)</option>
                       <option value="anthropic">Anthropic Messages API</option>
                     </select>
                   </label>
@@ -294,55 +383,106 @@ export function SettingsApp() {
                       className="mono"
                       value={selectedProvider.baseUrl}
                       onChange={(e) =>
-                        void updateProvider(selectedProvider.id, { baseUrl: e.target.value })
+                        updateProvider(selectedProvider.id, { baseUrl: e.target.value }, true)
                       }
                     />
                   </label>
 
                   <label className="st-field span-2">
-                    <span>API Key</span>
-                    <input
-                      type="password"
-                      className="mono"
-                      placeholder="Stored locally only (leave blank for local Ollama)"
-                      value={selectedProvider.apiKey}
-                      onChange={(e) =>
-                        void updateProvider(selectedProvider.id, { apiKey: e.target.value })
-                      }
-                    />
+                    <span>
+                      API Key{' '}
+                      {selectedProvider.apiKeyFromEnv && (
+                        <em className="st-env-tag">Loaded from environment (not saved to disk)</em>
+                      )}
+                    </span>
+                    <div className="st-secret-row">
+                      <input
+                        type={showKey ? 'text' : 'password'}
+                        className="mono"
+                        placeholder={
+                          isLocalUrl(selectedProvider.baseUrl)
+                            ? 'Optional for localhost (Ollama / LM Studio)'
+                            : 'Paste your API key here (stored locally with 0600 permissions)'
+                        }
+                        value={selectedProvider.apiKey}
+                        onChange={(e) =>
+                          updateProvider(
+                            selectedProvider.id,
+                            { apiKey: e.target.value, apiKeyFromEnv: false },
+                            true,
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="st-btn ghost"
+                        onClick={() => setShowKey((v) => !v)}
+                        aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                      >
+                        {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
                   </label>
 
                   <label className="st-field">
                     <span>Default Model</span>
                     <input
                       type="text"
+                      list={`models-${selectedProvider.id}`}
                       className="mono"
+                      placeholder="Click Test to populate dropdown"
                       value={selectedProvider.model}
                       onChange={(e) =>
-                        void updateProvider(selectedProvider.id, { model: e.target.value })
+                        updateProvider(selectedProvider.id, { model: e.target.value }, true)
                       }
                     />
+                    {detectedModels.length > 0 && (
+                      <datalist id={`models-${selectedProvider.id}`}>
+                        {detectedModels.map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    )}
                   </label>
 
                   <label className="st-field">
                     <span>Fastest Tier Model (optional)</span>
                     <input
                       type="text"
+                      list={`models-${selectedProvider.id}`}
                       className="mono"
-                      placeholder="e.g. gpt-4.1-nano"
+                      placeholder="Optional faster/cheaper model"
                       value={selectedProvider.fastestModel ?? ''}
                       onChange={(e) =>
-                        void updateProvider(selectedProvider.id, { fastestModel: e.target.value })
+                        updateProvider(selectedProvider.id, { fastestModel: e.target.value }, true)
                       }
                     />
                   </label>
+
+                  {detectedModels.length > 0 && (
+                    <div className="st-field span-2">
+                      <span>Quick-pick from detected models ({detectedModels.length})</span>
+                      <div className="st-chips" style={{ marginTop: 2 }}>
+                        {detectedModels.slice(0, 10).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`st-chip clickable mono ${selectedProvider.model === m ? 'active' : ''}`}
+                            onClick={() => updateProvider(selectedProvider.id, { model: m })}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <label className="st-toggle span-2">
                     <input
                       type="checkbox"
                       checked={selectedProvider.supportsVision}
                       onChange={(e) =>
-                        void updateProvider(selectedProvider.id, { supportsVision: e.target.checked })
+                        updateProvider(selectedProvider.id, { supportsVision: e.target.checked })
                       }
                     />
                     <span>Model supports vision (send live screen frames)</span>
@@ -353,7 +493,7 @@ export function SettingsApp() {
 
             <div className="st-group">
               <h2>Automatic Failover Model</h2>
-              <label className="st-field" style={{ maxWidth: 420 }}>
+              <label className="st-field" style={{ maxWidth: 460 }}>
                 <span>If the primary API hits a rate limit or timeout, SpaceDive switches automatically to:</span>
                 <select
                   value={settings.fallbackProviderId ?? ''}
@@ -366,11 +506,12 @@ export function SettingsApp() {
                     .filter((p) => p.id !== settings.activeProviderId)
                     .map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} — {p.model}
+                        {p.name} — {p.model || '(no model set)'}
                       </option>
                     ))}
                 </select>
               </label>
+              {fallbackWarn && <p className="st-warn-text">{fallbackWarn}</p>}
             </div>
           </section>
         )}
@@ -406,10 +547,32 @@ export function SettingsApp() {
           <section className="st-section">
             <header className="st-head">
               <div>
-                <h1>Speed &amp; On-Screen Overlay</h1>
-                <p>Tune execution pacing independently from model speed, and customize note appearance.</p>
+                <h1>Speed, Replies &amp; On-Screen Overlay</h1>
+                <p>Control how SpaceDive replies (text vs. voice), execution speed, and note styling.</p>
               </div>
             </header>
+
+            <div className="st-group">
+              <h2>Reply Mode</h2>
+              <div className="st-option-cards two">
+                {([
+                  { id: 'text', title: 'On-Screen Text (Silent)', desc: 'Replies appear in the HUD & optional on-screen notes without speaking aloud.' },
+                  { id: 'voice', title: 'Spoken Voice', desc: 'Speaks replies aloud via Realtime native audio or OS text-to-speech.' },
+                ] as Array<{ id: ReplyMode; title: string; desc: string }>).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`st-option-card ${(settings.replyMode ?? 'text') === opt.id ? 'active' : ''}`}
+                    onClick={() =>
+                      void commit({ replyMode: opt.id, autoSpeakReplies: opt.id === 'voice' })
+                    }
+                  >
+                    <strong>{opt.title}</strong>
+                    <span>{opt.desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
             <div className="st-group">
               <h2>Action Speed</h2>
@@ -448,29 +611,32 @@ export function SettingsApp() {
             <div className="st-group">
               <h2>On-Screen Note Colors</h2>
               <div className="st-preset-row">
-                {NOTE_COLOR_PRESETS.map((preset) => (
-                  <button
-                    key={preset.name}
-                    type="button"
-                    className="st-swatch-btn"
-                    onClick={() =>
-                      void commit({
-                        overlayStyle: {
-                          ...settings.overlayStyle,
-                          noteBackground: preset.background,
-                          noteTextColor: preset.textColor,
-                          accentColor: preset.accentColor,
-                        },
-                      })
-                    }
-                  >
-                    <span
-                      className="st-swatch"
-                      style={{ background: preset.background, borderColor: preset.accentColor }}
-                    />
-                    <span>{preset.name}</span>
-                  </button>
-                ))}
+                {NOTE_COLOR_PRESETS.map((preset) => {
+                  const isCurrent = settings.overlayStyle.noteBackground.toLowerCase() === preset.background.toLowerCase();
+                  return (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      className={`st-swatch-btn ${isCurrent ? 'active' : ''}`}
+                      onClick={() =>
+                        void commit({
+                          overlayStyle: {
+                            ...settings.overlayStyle,
+                            noteBackground: preset.background,
+                            noteTextColor: preset.textColor,
+                            accentColor: preset.accentColor,
+                          },
+                        })
+                      }
+                    >
+                      <span
+                        className="st-swatch"
+                        style={{ background: preset.background, borderColor: preset.accentColor }}
+                      />
+                      <span>{preset.name}</span>
+                    </button>
+                  );
+                })}
               </div>
               <div
                 className="st-note-preview"
@@ -480,20 +646,18 @@ export function SettingsApp() {
                   borderColor: settings.overlayStyle.accentColor,
                 }}
               >
-                Click the Export button here — hover the note&apos;s corner × anytime to dismiss.
+                Click Export here — hover the note&apos;s corner × anytime to dismiss.
               </div>
             </div>
 
-            <div className="st-group st-inline-row">
-              <label className="st-field">
+            <div className="st-group" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <label className="st-field" style={{ maxWidth: 240 }}>
                 <span>Theme</span>
                 <select
                   value={settings.theme}
-                  onChange={(e) =>
-                    void commit({ theme: e.target.value as 'dark' | 'light' })
-                  }
+                  onChange={(e) => void commit({ theme: e.target.value as 'dark' | 'light' })}
                 >
-                  <option value="dark">Graphite Dark</option>
+                  <option value="dark">Obsidian Dark</option>
                   <option value="light">Clean Light</option>
                 </select>
               </label>
@@ -525,11 +689,11 @@ export function SettingsApp() {
             <header className="st-head">
               <div>
                 <h1>Safety Review Gate &amp; Shortcuts</h1>
-                <p>Keep human control absolute across every app and action.</p>
+                <p>Keep human control absolute while avoiding accidental false pauses from mouse jitter.</p>
               </div>
             </header>
 
-            <div className="st-group">
+            <div className="st-group" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <label className="st-toggle">
                 <input
                   type="checkbox"
@@ -552,26 +716,47 @@ export function SettingsApp() {
                     })
                   }
                 />
-                <span>Human input priority (auto-pause if you move the mouse)</span>
+                <span>Human input priority (auto-pause when you physically move the mouse)</span>
               </label>
 
-              <label className="st-field" style={{ maxWidth: 260, marginTop: 10 }}>
-                <span>Review auto-deny timeout (seconds, 0 = wait)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  value={settings.safety.confirmTimeoutSec}
-                  onChange={(e) =>
-                    void commit({
-                      safety: {
-                        ...settings.safety,
-                        confirmTimeoutSec: Math.max(0, Number(e.target.value) || 0),
-                      },
-                    })
-                  }
-                />
-              </label>
+              <div className="st-form-grid" style={{ maxWidth: 520, marginTop: 6 }}>
+                <label className="st-field">
+                  <span>Mouse takeover sensitivity ({settings.safety.mouseTakeoverThresholdPx ?? 72}px)</span>
+                  <input
+                    type="range"
+                    min={40}
+                    max={180}
+                    step={4}
+                    value={settings.safety.mouseTakeoverThresholdPx ?? 72}
+                    onChange={(e) =>
+                      void commit({
+                        safety: {
+                          ...settings.safety,
+                          mouseTakeoverThresholdPx: Number(e.target.value),
+                        },
+                      }, '')
+                    }
+                  />
+                </label>
+
+                <label className="st-field">
+                  <span>Auto-deny timeout (seconds, 0 = wait)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={300}
+                    value={settings.safety.confirmTimeoutSec}
+                    onChange={(e) =>
+                      void commit({
+                        safety: {
+                          ...settings.safety,
+                          confirmTimeoutSec: Math.max(0, Number(e.target.value) || 0),
+                        },
+                      })
+                    }
+                  />
+                </label>
+              </div>
             </div>
 
             <div className="st-group">
@@ -584,15 +769,15 @@ export function SettingsApp() {
                   onChange={(e) => setNewKeyword(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && newKeyword.trim()) {
-                      void commit({
-                        safety: {
-                          ...settings.safety,
-                          customConfirmKeywords: [
-                            ...settings.safety.customConfirmKeywords,
-                            newKeyword.trim(),
-                          ],
-                        },
-                      });
+                      const kw = newKeyword.trim();
+                      if (!settings.safety.customConfirmKeywords.includes(kw)) {
+                        void commit({
+                          safety: {
+                            ...settings.safety,
+                            customConfirmKeywords: [...settings.safety.customConfirmKeywords, kw],
+                          },
+                        });
+                      }
                       setNewKeyword('');
                     }
                   }}
@@ -601,14 +786,12 @@ export function SettingsApp() {
                   type="button"
                   className="st-btn accent"
                   onClick={() => {
-                    if (!newKeyword.trim()) return;
+                    const kw = newKeyword.trim();
+                    if (!kw || settings.safety.customConfirmKeywords.includes(kw)) return;
                     void commit({
                       safety: {
                         ...settings.safety,
-                        customConfirmKeywords: [
-                          ...settings.safety.customConfirmKeywords,
-                          newKeyword.trim(),
-                        ],
+                        customConfirmKeywords: [...settings.safety.customConfirmKeywords, kw],
                       },
                     });
                     setNewKeyword('');
@@ -623,13 +806,12 @@ export function SettingsApp() {
                     {kw}
                     <button
                       type="button"
+                      aria-label={`Remove keyword ${kw}`}
                       onClick={() =>
                         void commit({
                           safety: {
                             ...settings.safety,
-                            customConfirmKeywords: settings.safety.customConfirmKeywords.filter(
-                              (k) => k !== kw,
-                            ),
+                            customConfirmKeywords: settings.safety.customConfirmKeywords.filter((k) => k !== kw),
                           },
                         })
                       }
@@ -651,9 +833,7 @@ export function SettingsApp() {
                     className="mono"
                     value={settings.hotkeys.toggleSession}
                     onChange={(e) =>
-                      void commit({
-                        hotkeys: { ...settings.hotkeys, toggleSession: e.target.value },
-                      })
+                      commitDebounced({ hotkeys: { ...settings.hotkeys, toggleSession: e.target.value } })
                     }
                   />
                 </label>
@@ -664,9 +844,7 @@ export function SettingsApp() {
                     className="mono"
                     value={settings.hotkeys.switchInputMode}
                     onChange={(e) =>
-                      void commit({
-                        hotkeys: { ...settings.hotkeys, switchInputMode: e.target.value },
-                      })
+                      commitDebounced({ hotkeys: { ...settings.hotkeys, switchInputMode: e.target.value } })
                     }
                   />
                 </label>
@@ -677,9 +855,7 @@ export function SettingsApp() {
                     className="mono"
                     value={settings.hotkeys.toggleMute}
                     onChange={(e) =>
-                      void commit({
-                        hotkeys: { ...settings.hotkeys, toggleMute: e.target.value },
-                      })
+                      commitDebounced({ hotkeys: { ...settings.hotkeys, toggleMute: e.target.value } })
                     }
                   />
                 </label>
@@ -690,14 +866,12 @@ export function SettingsApp() {
                     className="mono"
                     value={settings.hotkeys.clearOverlay}
                     onChange={(e) =>
-                      void commit({
-                        hotkeys: { ...settings.hotkeys, clearOverlay: e.target.value },
-                      })
+                      commitDebounced({ hotkeys: { ...settings.hotkeys, clearOverlay: e.target.value } })
                     }
                   />
                 </label>
               </div>
-              <p className="st-hint">Emergency kill switch: tap <kbd>Esc</kbd> twice within 1 second anytime.</p>
+              <p className="st-hint">Emergency kill switch: tap <kbd>Esc</kbd> twice within 1 second anytime while focused on SpaceDive.</p>
             </div>
           </section>
         )}
@@ -708,21 +882,24 @@ export function SettingsApp() {
             <header className="st-head">
               <div>
                 <h1>Custom Instructions &amp; Memory</h1>
-                <p>Tell SpaceDive how you work. Phrases like &ldquo;Ask before exporting&rdquo; automatically activate the safety gate.</p>
+                <p>Comma-separated phrases like &ldquo;Ask before deleting files, sending messages, or exporting.&rdquo; are all enforced automatically.</p>
               </div>
             </header>
 
             <div className="st-group">
-              <textarea
-                rows={5}
-                className="st-textarea"
-                value={settings.customInstructions}
-                onChange={(e) => void commit({ customInstructions: e.target.value }, '')}
-                placeholder="e.g. I edit in DaVinci Resolve. Ask before deleting clips. Never export without asking."
-              />
+              <label className="st-field">
+                <span>Custom Instructions</span>
+                <textarea
+                  rows={5}
+                  className="st-textarea"
+                  value={settings.customInstructions}
+                  onChange={(e) => commitDebounced({ customInstructions: e.target.value }, 'Saved')}
+                  placeholder="e.g. I edit in DaVinci Resolve. Ask before deleting clips, sending messages, or exporting."
+                />
+              </label>
               {extractedRules.length > 0 && (
                 <div className="st-extracted">
-                  <span>Auto-detected safety phrases:</span>
+                  <span>Auto-detected safety rules:</span>
                   {extractedRules.map((r) => (
                     <span key={r} className="st-chip subtle">
                       {r}
@@ -750,9 +927,15 @@ export function SettingsApp() {
               <div className="st-chip-input">
                 <input
                   type="text"
-                  placeholder="Add a durable preference…"
+                  placeholder="Add a durable preference and press Enter…"
                   value={newMemory}
                   onChange={(e) => setNewMemory(e.target.value)}
+                  onKeyDown={async (e) => {
+                    if (e.key === 'Enter' && newMemory.trim()) {
+                      setMemory(await spaceDive.addMemory(newMemory));
+                      setNewMemory('');
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -773,6 +956,7 @@ export function SettingsApp() {
                     <button
                       type="button"
                       className="st-btn ghost danger"
+                      aria-label={`Delete memory ${m.text}`}
                       onClick={async () => setMemory(await spaceDive.deleteMemory(m.id))}
                     >
                       <Trash2 size={13} />
@@ -830,37 +1014,12 @@ export function SettingsApp() {
                     ))}
                   </ul>
                 )}
-                {permissions.platform !== 'linux' && (
-                  <div className="st-editor-actions" style={{ marginTop: 10 }}>
-                    <button
-                      type="button"
-                      className="st-btn ghost"
-                      onClick={() => void spaceDive.openPermissionSettings('screen')}
-                    >
-                      Open Screen Settings
-                    </button>
-                    <button
-                      type="button"
-                      className="st-btn ghost"
-                      onClick={() => void spaceDive.openPermissionSettings('accessibility')}
-                    >
-                      Open Accessibility
-                    </button>
-                    <button
-                      type="button"
-                      className="st-btn ghost"
-                      onClick={() => void spaceDive.openPermissionSettings('mic')}
-                    >
-                      Open Microphone
-                    </button>
-                  </div>
-                )}
               </div>
             )}
 
             <div className="st-group">
               <h2>Display &amp; Capture Protection</h2>
-              <label className="st-field" style={{ maxWidth: 340 }}>
+              <label className="st-field" style={{ maxWidth: 360 }}>
                 <span>Target Display</span>
                 <select
                   value={settings.preferredDisplayId ?? ''}

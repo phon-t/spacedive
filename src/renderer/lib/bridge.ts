@@ -10,6 +10,7 @@ import type {
   OverlayAnnotation,
   PermissionStatus,
   ProviderProfile,
+  ReplyMode,
   SessionMode,
   SessionSnapshot,
   SpaceDiveAPI,
@@ -40,9 +41,9 @@ function firePreviewAction(ev: PreviewActionEvent) {
 }
 
 function getElementCenterNorm(selector: string): { x: number; y: number } {
-  if (typeof document === 'undefined') return { x: 0.2, y: 0.2 };
+  if (typeof document === 'undefined') return { x: 0.25, y: 0.35 };
   const el = document.querySelector(selector);
-  if (!el) return { x: 0.2, y: 0.2 };
+  if (!el) return { x: 0.25, y: 0.35 };
   const r = el.getBoundingClientRect();
   return {
     x: (r.left + r.width / 2) / Math.max(1, window.innerWidth),
@@ -50,10 +51,21 @@ function getElementCenterNorm(selector: string): { x: number; y: number } {
   };
 }
 
+function resolveTargetSelector(target: string): { selector: string; label: string } {
+  const t = target.toLowerCase();
+  if (/export|download|save/.test(t)) return { selector: '#stx-export-btn', label: 'Export Final' };
+  if (/delete|trash|clip/.test(t)) return { selector: '#stx-delete-btn', label: 'Delete Clip' };
+  if (/grade|exposure|contrast|slider|warm|color/.test(t)) return { selector: '#stx-grade-panel', label: 'Color Grade' };
+  return { selector: '#stx-mask-btn', label: target.trim() || 'Layer Mask' };
+}
+
+function isLocalUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i.test(url.trim());
+}
+
 /**
  * Interactive browser preview simulator used ONLY when opening the renderer
- * outside Electron. Drives the live Luma Studio sandbox so every macro,
- * slash command, spotlight cutout, safety gate, and color preset works live.
+ * outside Electron. Drives the live Luma Studio sandbox cleanly without side effects.
  */
 function createBrowserDemoAPI(): SpaceDiveAPI {
   let settings: SpaceDiveSettings = structuredClone(DEFAULT_SETTINGS);
@@ -67,7 +79,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       phase: 'observe',
       label: 'Observed Luma Studio workspace',
       status: 'ok',
-      durationMs: 48,
+      durationMs: 42,
       timestamp: Date.now() - 2000,
     },
   ];
@@ -75,7 +87,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
     {
       id: 't_1',
       role: 'assistant',
-      text: 'Connected to Luma Studio. Run a Macro, type "/" for commands, or speak to guide or control the app.',
+      text: 'Ready. Ask me to spotlight a control, grade the photo, draw a note, or type "/" for commands.',
       timestamp: Date.now() - 1800,
       source: 'text',
     },
@@ -84,33 +96,50 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
   let inputMode: 'voice' | 'text' = 'text';
   let muted = false;
   let stepCount = 1;
-  let elapsedSec = 0;
-  let lastLatencyMs = 48;
+  let startedAt = 0;
+  let lastLatencyMs = 42;
   let estimatedCostUsd = 0.0006;
   let skippedFrames = 3;
-  let statusLine = 'Ready — type "/" or run a macro';
+  let statusLine = 'Ready';
   let pendingConfirmation: SessionSnapshot['pendingConfirmation'];
-  let pendingKind: 'export' | 'delete' | null = null;
+  let pendingKind: 'export' | 'delete' | 'none' = 'none';
   let cursor: SessionSnapshot['cursor'] = { visible: false, x: 0.42, y: 0.45, mode: 'act' };
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const snapListeners = new Set<(s: SessionSnapshot) => void>();
   const settingsListeners = new Set<(s: SpaceDiveSettings) => void>();
+  const stopAudioListeners = new Set<() => void>();
+
+  const clearTimers = () => {
+    for (const t of activeTimers) clearTimeout(t);
+    activeTimers.clear();
+  };
+
+  const schedule = (fn: () => void, ms: number) => {
+    const t = setTimeout(() => {
+      activeTimers.delete(t);
+      fn();
+    }, ms);
+    activeTimers.add(t);
+  };
 
   const snapshot = (): SessionSnapshot => {
     const provider =
       settings.providers.find((p) => p.id === settings.activeProviderId) ?? settings.providers[0];
+    const elapsedSec = startedAt > 0 ? Math.floor((Date.now() - startedAt) / 1000) : 0;
     return {
       sessionId: 'preview-session',
       state,
       mode: settings.mode,
       inputMode,
+      replyMode: settings.replyMode ?? 'text',
       muted,
       speaking: false,
       activeProviderName: provider.name,
       activeModel:
         settings.modelSpeed === 'fastest' && provider.fastestModel
           ? provider.fastestModel
-          : provider.model,
+          : provider.companionModel || provider.model,
       isRealtime: provider.kind === 'openai-realtime' || provider.kind === 'gemini-live',
       actionSpeed: settings.actionSpeed,
       modelSpeed: settings.modelSpeed,
@@ -124,8 +153,8 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       statusLine,
       cursor: { ...cursor, mode: settings.mode },
       annotations: annotations.map((a) => ({ ...a })),
-      transcript: transcript.slice(-60),
-      timeline: timeline.slice(-14),
+      transcript: transcript.slice(-80),
+      timeline: timeline.slice(-12),
       memory: memory.slice(),
     };
   };
@@ -189,15 +218,33 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emitSettings();
       return structuredClone(settings);
     },
-    testProvider: async (profile: ProviderProfile) => ({
-      ok: Boolean(profile.apiKey || profile.baseUrl.includes('localhost')),
-      latencyMs: 118,
-      message:
-        profile.apiKey || profile.baseUrl.includes('localhost')
-          ? `Connected to ${profile.name} (${profile.model}).`
-          : 'Enter an API key (or local Ollama URL) to test live in desktop mode.',
-      detectedModels: [profile.model, ...(profile.fastestModel ? [profile.fastestModel] : [])],
-    }),
+    testProvider: async (profile: ProviderProfile) => {
+      if (!profile.apiKey?.trim() && !isLocalUrl(profile.baseUrl)) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          message: 'Enter an API key first (not required for localhost / Ollama / LM Studio).',
+        };
+      }
+      const detectedModels = Array.from(
+        new Set(
+          [
+            profile.model,
+            profile.fastestModel,
+            profile.kind === 'anthropic' ? 'claude-opus-5-6' : undefined,
+            profile.kind === 'openai-compatible' ? 'gpt-6.3-astra' : undefined,
+            profile.kind === 'gemini' ? 'gemini-3.8-flash' : undefined,
+          ].filter((x): x is string => Boolean(x)),
+        ),
+      );
+      return {
+        ok: true,
+        latencyMs: 96,
+        message: `Preview OK (${detectedModels.length} models listed — live HTTP test runs in desktop app).`,
+        detectedModels,
+        modelFound: profile.model ? detectedModels.includes(profile.model) : undefined,
+      };
+    },
     listDisplays: async (): Promise<DisplayInfo[]> => [
       {
         id: 'primary',
@@ -216,49 +263,70 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       accessibility: 'granted',
       microphone: 'granted',
       inputBackend: 'mock-simulator',
-      notes: ['Running inside interactive browser studio sandbox. Run `npm start` for OS-level control.'],
+      notes: ['Running inside interactive browser preview sandbox. Run `npm start` for native OS control.'],
     }),
     openPermissionSettings: async () => undefined,
+    openExternal: async (url) => {
+      if (/^https:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
+    },
     startSession: async () => {
+      if (startedAt === 0) startedAt = Date.now();
       state = inputMode === 'voice' && !muted ? 'listening' : 'paused';
-      statusLine = state === 'listening' ? 'Listening live — speak anytime' : 'Session active';
+      statusLine = state === 'listening' ? 'Listening live — speak or type' : 'Ready';
       emit();
     },
     stopSession: async (reason = 'Stopped') => {
+      clearTimers();
       state = 'idle';
       pendingConfirmation = undefined;
-      pendingKind = null;
-      cursor = { ...cursor, visible: false };
+      pendingKind = 'none';
+      cursor = { ...cursor, visible: false, clicking: false };
+      startedAt = 0;
       statusLine = reason;
+      stopAudioListeners.forEach((cb) => cb());
       emit();
     },
     interrupt: async (reason = 'Interrupted') => {
+      clearTimers();
       state = 'paused';
       pendingConfirmation = undefined;
-      pendingKind = null;
+      pendingKind = 'none';
+      cursor = { ...cursor, visible: false, clicking: false };
       statusLine = reason;
       addLog('system', reason, 'paused');
       pushTl('gate', reason, 'blocked');
+      stopAudioListeners.forEach((cb) => cb());
       emit();
     },
     sendUserText: async (text) => {
       const clean = text.trim();
       if (!clean) return;
+      if (startedAt === 0) startedAt = Date.now();
 
-      // Handle Slash Commands cleanly
       const slash = parseSlashCommand(clean);
       if (slash) {
         addLog('user', clean);
         switch (slash.command) {
           case '/teach':
             settings.mode = 'teach';
-            addLog('system', 'Switched to Teach mode (annotations only).');
+            addLog('system', 'Switched to Teach mode (draw & explain only).');
             emitSettings();
             return;
           case '/act':
             settings.mode = 'act';
             addLog('system', 'Switched to Act mode (control enabled).');
             emitSettings();
+            return;
+          case '/reply':
+            if (slash.arg === 'text' || slash.arg === 'voice') {
+              settings.replyMode = slash.arg;
+              settings.autoSpeakReplies = slash.arg === 'voice';
+              addLog('system', `Replies switched to ${slash.arg === 'voice' ? 'spoken voice' : 'on-screen text'}.`);
+              emitSettings();
+            } else {
+              addLog('system', 'Usage: /reply text | voice');
+              emit();
+            }
             return;
           case '/clear':
             annotations = [];
@@ -282,6 +350,9 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
               settings.actionSpeed = slash.arg as ActionSpeed;
               addLog('system', `Action speed set to ${slash.arg}.`);
               emitSettings();
+            } else {
+              addLog('system', 'Usage: /speed deliberate | balanced | fast');
+              emit();
             }
             return;
           case '/model':
@@ -289,14 +360,19 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
               settings.modelSpeed = slash.arg as ModelSpeed;
               addLog('system', `Model speed set to ${slash.arg}.`);
               emitSettings();
+            } else {
+              addLog('system', 'Usage: /model default | fastest');
+              emit();
             }
             return;
           case '/remember':
             if (slash.arg) {
               memory = [...memory, { id: `mem_${Date.now()}`, text: slash.arg, createdAt: Date.now() }];
               addLog('assistant', `Saved to memory: "${slash.arg}"`);
-              emit();
+            } else {
+              addLog('system', 'Usage: /remember <preference>');
             }
+            emit();
             return;
           case '/settings':
             void api.openSettings();
@@ -305,7 +381,8 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
             void api.interrupt('Stopped by /stop');
             return;
           case '/spotlight': {
-            const pt = getElementCenterNorm('#stx-mask-btn');
+            const target = resolveTargetSelector(slash.arg);
+            const pt = getElementCenterNorm(target.selector);
             annotations = [
               ...annotations.filter((a) => a.kind !== 'spotlight'),
               {
@@ -314,42 +391,43 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
                 x: pt.x,
                 y: pt.y,
                 radius: 0.085,
-                label: slash.arg || 'Mask Control',
+                label: target.label,
                 color: settings.overlayStyle.accentColor,
                 createdAt: Date.now(),
               },
             ];
-            addLog('assistant', `Spotlighting ${slash.arg || 'Mask Control'}.`);
+            addLog('assistant', `Spotlighting ${target.label}.`);
             emit();
             return;
           }
           default:
-            break;
+            addLog('system', `Unknown command "${slash.command}". Type "/" to see available commands.`);
+            emit();
+            return;
         }
       }
 
       addLog('user', clean);
       state = 'thinking';
       statusLine = 'Analyzing screen…';
-      elapsedSec += 2;
       emit();
 
-      // Recolor notes intent
-      if (/yellow|amber|mint|coral|sky/i.test(clean) && /note|color|theme/i.test(clean)) {
-        const hit = clean.match(/amber|mint|coral|sky/i)?.[0] || 'amber';
-        applyNoteTheme(hit);
-        lastLatencyMs = 94;
+      // Recolor notes intent (includes slate & paper!)
+      const colorHit = clean.match(/\b(yellow|amber|mint|coral|sky|slate|paper)\b/i)?.[1];
+      if (colorHit && /\b(note|notes|color|theme)\b/i.test(clean)) {
+        const mapped = colorHit.toLowerCase() === 'yellow' ? 'amber' : colorHit.toLowerCase();
+        applyNoteTheme(mapped);
+        lastLatencyMs = 82;
         estimatedCostUsd += 0.0005;
         stepCount++;
         state = 'paused';
-        statusLine = `Switched notes to ${hit}`;
-        addLog('assistant', `Done — on-screen notes are now ${hit}.`);
-        pushTl('teach', `set_note_style(${hit})`, 'ok', 94);
+        statusLine = `Notes switched to ${mapped}`;
+        addLog('assistant', `Done — on-screen notes are now ${mapped}.`);
+        pushTl('teach', `set_note_style(${mapped})`, 'ok', 82);
         emitSettings();
         return;
       }
 
-      // Clear overlay intent
       if (/^(clear|clear overlay|clear marks)/i.test(clean)) {
         annotations = [];
         cursor = { ...cursor, visible: false };
@@ -360,14 +438,18 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
         return;
       }
 
-      // Safety Gate triggers for Delete / Export
+      // Safety Gate triggers
       const risk = assessToolCallRisk(
         { id: 'sim', name: 'click', args: { x: 500, y: 500, label: clean } },
         settings.safety,
         settings.customInstructions,
       );
       if (risk.requiresConfirm && settings.mode === 'act') {
-        pendingKind = /export/i.test(clean) ? 'export' : 'delete';
+        pendingKind = /\bexport\b/i.test(clean)
+          ? 'export'
+          : /\b(delete|trash|remove)\b/i.test(clean)
+            ? 'delete'
+            : 'none';
         pendingConfirmation = {
           id: `cfm_${Date.now()}`,
           actionName: 'click',
@@ -381,20 +463,21 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
               : undefined,
         };
         state = 'awaiting_confirm';
-        statusLine = `Review required: ${clean}`;
+        statusLine = `Review required`;
         pushTl('gate', `Safety Gate: ${clean}`, 'running');
         emit();
         return;
       }
 
       stepCount++;
-      lastLatencyMs = settings.modelSpeed === 'fastest' ? 88 : 146;
+      lastLatencyMs = settings.modelSpeed === 'fastest' ? 84 : 138;
       estimatedCostUsd += settings.modelSpeed === 'fastest' ? 0.0006 : 0.002;
       skippedFrames++;
 
-      setTimeout(() => {
-        if (/mask|teach|explain/i.test(clean) || settings.mode === 'teach') {
-          const pt = getElementCenterNorm('#stx-mask-btn');
+      schedule(() => {
+        if (/\b(mask|teach|explain|draw|circle|note|point|show|where)\b/i.test(clean) || settings.mode === 'teach') {
+          const target = resolveTargetSelector(clean);
+          const pt = getElementCenterNorm(target.selector);
           annotations = [
             ...annotations.filter((a) => a.kind !== 'spotlight' && a.kind !== 'note'),
             {
@@ -403,67 +486,76 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
               x: pt.x,
               y: pt.y,
               radius: 0.08,
-              label: 'Layer Mask',
+              label: target.label,
               color: settings.overlayStyle.accentColor,
               createdAt: Date.now(),
             },
             {
               id: `note_${Date.now()}`,
               kind: 'note',
-              x: Math.min(0.6, pt.x + 0.08),
-              y: Math.max(0.14, pt.y + 0.06),
-              text: 'Click Mask to reveal a soft non-destructive vignette. Hover × to dismiss.',
+              x: Math.min(0.68, pt.x + 0.07),
+              y: Math.max(0.16, pt.y + 0.05),
+              text: `${target.label}: click here to toggle. Hover × to dismiss.`,
               background: settings.overlayStyle.noteBackground,
               textColor: settings.overlayStyle.noteTextColor,
               color: settings.overlayStyle.accentColor,
               createdAt: Date.now(),
             },
           ];
-          addLog('action', 'Spotlight "Layer Mask" + Note', 'ok');
-          addLog('assistant', 'Spotlit the Mask toggle without clicking anything — hover × to dismiss.');
-          pushTl('teach', 'Spotlight Layer Mask', 'ok', lastLatencyMs);
-        } else if (/grade|warm|golden|exposure|contrast|saturation/i.test(clean)) {
+          addLog('action', `Spotlight "${target.label}" + Note`, 'ok');
+          addLog('assistant', `Highlighted ${target.label} with a note — hover × to dismiss.`);
+          pushTl('teach', `Spotlight ${target.label}`, 'ok', lastLatencyMs);
+        } else if (/\b(grade|warm|golden|exposure|contrast|saturation)\b/i.test(clean)) {
           const pt = getElementCenterNorm('#stx-grade-panel');
           cursor = { visible: true, x: pt.x, y: pt.y, label: 'Adjust Grade', clicking: true, mode: 'act' };
           firePreviewAction({ type: 'grade' });
           addLog('action', 'Adjust Exposure 112% · Contrast 116% · Warmth +18', 'ok');
           addLog('assistant', 'Applied a warm golden-hour color grade to Coastal Pavilion.');
           pushTl('act', 'Applied Golden Grade', 'ok', lastLatencyMs);
-          setTimeout(() => {
+          schedule(() => {
             cursor = { ...cursor, clicking: false };
             emit();
-          }, 500);
-        } else {
-          const pt = getElementCenterNorm('#stx-export-btn');
-          cursor = { visible: true, x: pt.x, y: pt.y, label: clean.slice(0, 22), clicking: true, mode: 'act' };
-          addLog('action', `Click "${clean.slice(0, 32)}"`, 'ok');
-          addLog('assistant', `Completed step for "${clean}".`);
-          pushTl('act', clean.slice(0, 32), 'ok', lastLatencyMs);
-          setTimeout(() => {
-            cursor = { ...cursor, clicking: false };
-            emit();
+            schedule(() => {
+              cursor = { ...cursor, visible: false };
+              emit();
+            }, 1800);
           }, 420);
+        } else {
+          // Honest response instead of blindly clicking Export Final!
+          addLog(
+            'assistant',
+            `Preview sandbox doesn't run a live LLM for "${clean}" yet. Connect an API key in Settings and launch \`npm start\` for real desktop actions, or try "Spotlight Mask", "Auto Grade", or "/".`,
+          );
+          pushTl('plan', 'Preview response (no live API)', 'ok', lastLatencyMs);
         }
         state = inputMode === 'voice' && !muted ? 'listening' : 'paused';
-        statusLine = 'Ready for next instruction';
+        statusLine = 'Ready';
         emit();
-      }, 320);
+      }, 280);
     },
     setMode: async (mode: SessionMode) => {
       settings.mode = mode;
-      addLog('system', `Switched to ${mode === 'teach' ? 'Teach (spotlight & notes)' : 'Act (control enabled)'} mode.`);
+      addLog('system', `Switched to ${mode === 'teach' ? 'Teach (draw & explain)' : 'Act (control enabled)'} mode.`);
       emitSettings();
     },
     setInputMode: async (mode) => {
       inputMode = mode;
       muted = mode === 'text';
       state = mode === 'voice' ? 'listening' : 'paused';
-      statusLine = mode === 'voice' ? 'Voice mode — listening' : 'Text mode — mic muted';
+      statusLine = mode === 'voice' ? 'Listening live…' : 'Ready';
       emit();
+    },
+    setReplyMode: async (mode: ReplyMode) => {
+      settings.replyMode = mode;
+      settings.autoSpeakReplies = mode === 'voice';
+      if (mode === 'text') stopAudioListeners.forEach((cb) => cb());
+      addLog('system', `Replies set to ${mode === 'voice' ? 'spoken voice' : 'on-screen text'}.`);
+      emitSettings();
     },
     setMuted: async (m) => {
       muted = m;
-      statusLine = m ? 'Microphone muted' : 'Listening';
+      if (m) stopAudioListeners.forEach((cb) => cb());
+      statusLine = m ? 'Mic muted' : 'Listening';
       state = m ? 'paused' : inputMode === 'voice' ? 'listening' : 'paused';
       emit();
     },
@@ -476,10 +568,10 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       const summary = pendingConfirmation.summary;
       const kind = pendingKind;
       pendingConfirmation = undefined;
-      pendingKind = null;
+      pendingKind = 'none';
       state = 'paused';
       if (decision === 'deny') {
-        statusLine = 'Action denied — nothing changed';
+        statusLine = 'Denied — nothing changed';
         addLog('action', `Denied: ${summary}`, 'blocked');
         pushTl('gate', `Denied: ${summary}`, 'blocked');
       } else {
@@ -522,6 +614,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
     },
     hideHud: async () => undefined,
     setHudExpanded: async () => undefined,
+    setHudHeight: async () => undefined,
     onSnapshot: (cb) => {
       snapListeners.add(cb);
       return () => snapListeners.delete(cb);
@@ -532,6 +625,10 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
     },
     onAudioOutput: () => () => undefined,
     onSpeakText: () => () => undefined,
+    onStopAudio: (cb) => {
+      stopAudioListeners.add(cb);
+      return () => stopAudioListeners.delete(cb);
+    },
     onTriggerEscape: () => () => undefined,
   };
 

@@ -13,9 +13,17 @@ export interface ExecuteOptions {
   onCursorMove?: (xNorm: number, yNorm: number, label?: string, clicking?: boolean, dragging?: boolean) => void;
 }
 
+/**
+ * Maps normalized [0..1] display coordinates strictly inside [bounds.x, bounds.x + bounds.width - 1]
+ * so xNorm=1 or yNorm=1 never spills 1px onto an adjacent monitor.
+ */
 export function normToDisplayPx(xNorm: number, yNorm: number, display: DisplayInfo): { x: number; y: number } {
-  const x = Math.round(display.bounds.x + Math.max(0, Math.min(1, xNorm)) * display.bounds.width);
-  const y = Math.round(display.bounds.y + Math.max(0, Math.min(1, yNorm)) * display.bounds.height);
+  const safeX = Number.isFinite(xNorm) ? Math.max(0, Math.min(1, xNorm)) : 0.5;
+  const safeY = Number.isFinite(yNorm) ? Math.max(0, Math.min(1, yNorm)) : 0.5;
+  const maxW = Math.max(1, display.bounds.width - 1);
+  const maxH = Math.max(1, display.bounds.height - 1);
+  const x = Math.round(display.bounds.x + safeX * maxW);
+  const y = Math.round(display.bounds.y + safeY * maxH);
   return { x, y };
 }
 

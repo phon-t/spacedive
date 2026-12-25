@@ -8,6 +8,7 @@ import {
   Download,
   Eraser,
   Eye,
+  EyeOff,
   Keyboard,
   MessageSquare,
   Mic,
@@ -19,6 +20,8 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -37,14 +40,15 @@ function formatElapsed(sec: number): string {
 
 export function HudApp() {
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
-  const [expanded, setExpanded] = useState(!isElectronEnv);
+  // Default to the sleek Skydive-style compact floating bar in BOTH Electron and preview!
+  const [expanded, setExpanded] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('session');
   const [input, setInput] = useState('');
+  const [slashIdx, setSlashIdx] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [escNotice, setEscNotice] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
 
-  // Interactive Luma Studio state (used only in browser preview sandbox)
   const [studio, setStudio] = useState<StudioState>({
     exposure: 100,
     contrast: 102,
@@ -62,9 +66,14 @@ export function HudApp() {
   });
 
   const audioRef = useRef<AudioEngine | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const lastEscRef = useRef(0);
+  const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const snapRef = useRef<SessionSnapshot | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  snapRef.current = snap;
 
   useEffect(() => {
     void spaceDive.getSnapshot().then(setSnap);
@@ -77,9 +86,13 @@ export function HudApp() {
       audioRef.current.playPcm16(pcm, rate);
     });
     const offSpeak = spaceDive.onSpeakText((txt) => speakTextFallback(txt));
+    const offStopAudio = spaceDive.onStopAudio(() => {
+      audioRef.current?.stopPlayback();
+    });
     const offEsc = spaceDive.onTriggerEscape(() => {
       setEscNotice(true);
-      setTimeout(() => setEscNotice(false), 1600);
+      if (escTimerRef.current) clearTimeout(escTimerRef.current);
+      escTimerRef.current = setTimeout(() => setEscNotice(false), 1600);
     });
     const offPreview = onPreviewAction((ev) => {
       if (ev.type === 'grade') {
@@ -103,9 +116,11 @@ export function HudApp() {
       offSettings();
       offAudio();
       offSpeak();
+      offStopAudio();
       offEsc();
       offPreview();
-      audioRef.current?.stopMic();
+      if (escTimerRef.current) clearTimeout(escTimerRef.current);
+      audioRef.current?.dispose();
     };
   }, []);
 
@@ -113,75 +128,107 @@ export function HudApp() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  // Dynamically resize Electron HUD window to fit pill, slash popup, safety gate, or expanded drawer with zero clipping.
+  useEffect(() => {
+    if (!isElectronEnv || !shellRef.current) return;
+    const ro = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height ?? 56;
+      void spaceDive.setHudHeight(Math.ceil(h + 24));
+    });
+    ro.observe(shellRef.current);
+    return () => ro.disconnect();
+  }, [snap !== null]);
+
   useEffect(() => {
     if (expanded && drawerTab === 'session') {
       transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [snap?.transcript.length, expanded, drawerTab]);
 
+  // Renderer-side keyboard shortcuts (avoids duplicate main+renderer double-Esc triggers in Electron).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (!isElectronEnv && e.key === 'Escape' && !e.repeat) {
         const now = Date.now();
         if (now - lastEscRef.current <= 1000 && lastEscRef.current > 0) {
           lastEscRef.current = 0;
           void spaceDive.interrupt('Stopped (Esc × 2)');
           setEscNotice(true);
-          setTimeout(() => setEscNotice(false), 1600);
+          if (escTimerRef.current) clearTimeout(escTimerRef.current);
+          escTimerRef.current = setTimeout(() => setEscNotice(false), 1600);
         } else {
           lastEscRef.current = now;
         }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
         e.preventDefault();
-        if (snap) {
-          void spaceDive.setInputMode(snap.inputMode === 'voice' ? 'text' : 'voice');
-        }
+        const cur = snapRef.current;
+        if (cur) void spaceDive.setInputMode(cur.inputMode === 'voice' ? 'text' : 'voice');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [snap]);
+  }, []);
 
+  // Mic capture lifecycle (uses provider-specific sampleRate: 16kHz Gemini Live, 24kHz OpenAI Realtime).
   useEffect(() => {
     if (!snap) return;
     const shouldRecord =
-      snap.inputMode === 'voice' && !snap.muted && snap.state !== 'idle' && isElectronEnv;
+      snap.inputMode === 'voice' &&
+      !snap.muted &&
+      snap.state !== 'idle' &&
+      snap.state !== 'error' &&
+      isElectronEnv &&
+      snap.isRealtime;
     if (shouldRecord) {
       if (!audioRef.current) audioRef.current = new AudioEngine();
+      const targetRate = /gemini/i.test(snap.activeProviderName) ? 16000 : 24000;
       void audioRef.current
         .startMic({
+          sampleRate: targetRate,
           onLevel: setMicLevel,
-          onPcmChunk: (b64) => void spaceDive.sendAudioChunk(b64),
+          onPcmChunk: (b64, actualRate) => void spaceDive.sendAudioChunk(b64, actualRate),
         })
         .catch(() => setMicLevel(0));
     } else {
       audioRef.current?.stopMic();
       setMicLevel(0);
     }
-  }, [snap?.inputMode, snap?.muted, snap?.state]);
+  }, [snap?.inputMode, snap?.muted, snap?.state, snap?.isRealtime, snap?.activeProviderName]);
 
-  const toggleExpand = () => {
-    const next = !expanded;
-    setExpanded(next);
-    void spaceDive.setHudExpanded(next);
-  };
+  const slashSuggestions = filterSlashCommands(input);
+
+  useEffect(() => {
+    setSlashIdx(0);
+  }, [input]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = input.trim();
     if (!text) return;
-    if (text === '/export') {
+    if (/^\/export\b/i.test(text)) {
       setInput('');
       exportSessionReport();
       return;
     }
     setInput('');
-    if (!expanded) {
-      setExpanded(true);
-      void spaceDive.setHudExpanded(true);
-    }
-    setDrawerTab('session');
     await spaceDive.sendUserText(text, 'text');
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (slashSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSlashIdx((i) => (i + 1) % slashSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSlashIdx((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length);
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const pick = slashSuggestions[slashIdx] ?? slashSuggestions[0];
+      setInput(pick.usage.includes('<') ? `${pick.command} ` : pick.command);
+    } else if (e.key === 'Escape') {
+      setInput('');
+    }
   };
 
   const runMacro = async (prompt: string, mode: 'act' | 'teach') => {
@@ -196,8 +243,7 @@ export function HudApp() {
       `# SpaceDive Session Report`,
       `- **Provider:** ${snap.activeProviderName} (\`${snap.activeModel}\`)`,
       `- **Steps:** ${snap.stepCount} · **Elapsed:** ${formatElapsed(snap.elapsedSec)}`,
-      `- **Estimated Cost:** \$${(snap.estimatedCostUsd ?? 0).toFixed(4)}`,
-      `- **Privacy:** Zero screenshots or audio were persisted.`,
+      `- **Estimated Cost:** $${(snap.estimatedCostUsd ?? 0).toFixed(4)}`,
       '',
       '## Transcript',
       ...snap.transcript.map((t) => `- **[${t.role}]** ${t.text}`),
@@ -208,12 +254,12 @@ export function HudApp() {
     a.href = url;
     a.download = `spacedive-session-${Date.now()}.md`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
 
   const handleVoiceToggle = async () => {
     if (!snap) return;
-    if (snap.state === 'idle') {
+    if (snap.state === 'idle' || snap.state === 'error') {
       await spaceDive.setInputMode('voice');
       await spaceDive.startSession();
       return;
@@ -240,20 +286,26 @@ export function HudApp() {
 
   if (!snap) return null;
 
-  const isBusy = snap.state === 'thinking' || snap.state === 'acting';
+  const isBusy =
+    snap.state === 'thinking' ||
+    snap.state === 'acting' ||
+    snap.state === 'awaiting_confirm';
   const isListening = snap.state === 'listening' && !snap.muted;
-  const waveBars = [0.45, 0.85, 1.0, 0.72, 0.42];
-  const slashSuggestions = filterSlashCommands(input);
+  const waveBars = [0.42, 0.85, 1.0, 0.72, 0.42];
   const timeline = snap.timeline ?? [];
 
   const shellContent = (
-    <div className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : ''}`}>
-      {/* Primary Machined Command Bar */}
+    <div
+      ref={shellRef}
+      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'}`}
+    >
+      {/* Sleek Skydive-style Primary Floating Pill Bar */}
       <div className="sd-hud-bar">
         <div
           className={`sd-orb state-${snap.state}`}
           title={`SpaceDive — ${snap.statusLine}`}
-          aria-hidden="true"
+          role="status"
+          aria-label={`SpaceDive status: ${snap.statusLine}`}
         >
           <span className="sd-orb-ring" />
           <span className="sd-orb-core" />
@@ -264,7 +316,8 @@ export function HudApp() {
             type="button"
             className="sd-voice-strip"
             onClick={() => void spaceDive.setInputMode('text')}
-            title="Switch to typing (Ctrl/Cmd+D)"
+            title="Switch to typing (Ctrl/Cmd+Shift+D)"
+            aria-label="Listening in voice mode. Click to switch to typing."
           >
             <span className="sd-waveform">
               {waveBars.map((scale, i) => {
@@ -292,17 +345,20 @@ export function HudApp() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleInputKeyDown}
               placeholder={
-                isBusy
-                  ? 'Steer or correct SpaceDive…'
-                  : 'Ask anything or type "/" for commands…'
+                escNotice
+                  ? 'Stopped (Esc × 2)'
+                  : isBusy
+                    ? 'Steer or type a correction…'
+                    : 'Ask SpaceDive… or type "/"'
               }
               autoComplete="off"
               aria-label="Instruction for SpaceDive"
             />
             {input.trim() && (
               <button type="submit" className="sd-send-btn" aria-label="Send instruction">
-                <Send size={13} />
+                <Send size={12} />
               </button>
             )}
           </form>
@@ -313,7 +369,7 @@ export function HudApp() {
             type="button"
             className={`sd-mode-chip ${snap.mode === 'teach' ? 'teach' : 'act'}`}
             onClick={() => void spaceDive.setMode(snap.mode === 'act' ? 'teach' : 'act')}
-            title="Toggle Act (control) vs Teach (annotations only)"
+            title="Toggle Act (control) vs Teach (draw & explain only)"
           >
             {snap.mode === 'act' ? <MousePointer2 size={11} /> : <Eye size={11} />}
             <span>{snap.mode === 'act' ? 'Act' : 'Teach'}</span>
@@ -321,15 +377,29 @@ export function HudApp() {
 
           <button
             type="button"
-            className={`sd-icon-btn ${isListening ? 'mic-live' : ''}`}
-            onClick={() => void handleVoiceToggle()}
-            title={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
-            aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
+            className={`sd-icon-btn ${snap.replyMode === 'voice' ? 'reply-voice' : ''}`}
+            onClick={() => void spaceDive.setReplyMode(snap.replyMode === 'voice' ? 'text' : 'voice')}
+            title={
+              snap.replyMode === 'voice'
+                ? 'Replies: Voice (click for Text-only)'
+                : 'Replies: Text-only (click for Voice)'
+            }
+            aria-label={snap.replyMode === 'voice' ? 'Switch replies to text' : 'Switch replies to voice'}
           >
-            {snap.inputMode === 'voice' && !snap.muted ? <Mic size={14} /> : <MicOff size={14} />}
+            {snap.replyMode === 'voice' ? <Volume2 size={13} /> : <VolumeX size={13} />}
           </button>
 
-          {(snap.state === 'acting' || snap.state === 'thinking' || snap.state === 'listening') && (
+          <button
+            type="button"
+            className={`sd-icon-btn ${isListening ? 'mic-live' : ''}`}
+            onClick={() => void handleVoiceToggle()}
+            title={snap.muted ? 'Unmute microphone' : 'Switch to voice'}
+            aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
+          >
+            {snap.inputMode === 'voice' && !snap.muted ? <Mic size={13} /> : <MicOff size={13} />}
+          </button>
+
+          {(isBusy || isListening) && (
             <button
               type="button"
               className="sd-icon-btn stop"
@@ -337,32 +407,53 @@ export function HudApp() {
               title="Stop (Esc × 2)"
               aria-label="Stop SpaceDive"
             >
-              <Square size={11} fill="currentColor" />
+              <Square size={10} fill="currentColor" />
             </button>
           )}
 
           <button
             type="button"
             className="sd-icon-btn"
-            onClick={toggleExpand}
+            onClick={() => setExpanded((v) => !v)}
+            title={expanded ? 'Collapse bar' : 'Expand session, timeline & macros'}
             aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
           >
             {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
+
+          {isElectronEnv && (
+            <button
+              type="button"
+              className="sd-icon-btn"
+              onClick={() => void spaceDive.hideHud()}
+              title="Hide bar (Ctrl/Cmd+Shift+Space to reopen)"
+              aria-label="Hide SpaceDive"
+            >
+              <EyeOff size={12} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Slash Command Autocomplete Palette */}
+      {/* Keyboard-Navigable Slash Command Palette (ALWAYS visible even when collapsed!) */}
       {slashSuggestions.length > 0 && (
         <div className="sd-slash-pop" role="listbox" aria-label="Slash commands">
-          {slashSuggestions.slice(0, 6).map((cmd) => (
+          {slashSuggestions.slice(0, 6).map((cmd, idx) => (
             <button
               key={cmd.command}
               type="button"
-              className="sd-slash-item"
+              role="option"
+              aria-selected={idx === slashIdx}
+              className={`sd-slash-item ${idx === slashIdx ? 'selected' : ''}`}
               onClick={() => {
-                setInput(cmd.usage.includes('<') ? `${cmd.command} ` : cmd.command);
-                inputRef.current?.focus();
+                if (cmd.usage.includes('<')) {
+                  setInput(`${cmd.command} `);
+                  inputRef.current?.focus();
+                } else {
+                  setInput('');
+                  if (cmd.command === '/export') exportSessionReport();
+                  else void spaceDive.sendUserText(cmd.command, 'text');
+                }
               }}
             >
               <span className="mono sd-slash-cmd">{cmd.usage}</span>
@@ -372,59 +463,72 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Expandable Multi-Tab Drawer */}
-      {expanded && (
-        <div className="sd-drawer">
-          {/* Safety Review Gate */}
-          {snap.pendingConfirmation && (
-            <div className="sd-confirm-card" role="alertdialog" aria-label="Action review required">
-              <div className="sd-confirm-head">
-                <ShieldAlert size={14} />
-                <span>Safety Review Gate</span>
-              </div>
-              <p className="sd-confirm-summary">{snap.pendingConfirmation.summary}</p>
-              {snap.pendingConfirmation.risk.reason && (
-                <p className="sd-confirm-reason">{snap.pendingConfirmation.risk.reason}</p>
-              )}
-              <div className="sd-confirm-actions">
-                <button
-                  type="button"
-                  className="sd-btn-confirm"
-                  onClick={() =>
-                    void spaceDive.resolveConfirmation(snap.pendingConfirmation!.id, 'approve')
-                  }
-                >
-                  Allow once
-                </button>
-                <button
-                  type="button"
-                  className="sd-btn-subtle"
-                  onClick={() =>
-                    void spaceDive.resolveConfirmation(
-                      snap.pendingConfirmation!.id,
-                      'approve_session',
-                    )
-                  }
-                >
-                  Allow session
-                </button>
-                <button
-                  type="button"
-                  className="sd-btn-deny"
-                  onClick={() =>
-                    void spaceDive.resolveConfirmation(snap.pendingConfirmation!.id, 'deny')
-                  }
-                >
-                  Deny
-                </button>
-              </div>
-            </div>
+      {/* Safety Review Gate (ALWAYS visible even when bar is collapsed!) */}
+      {snap.pendingConfirmation && (
+        <div className="sd-confirm-card" role="alertdialog" aria-label="Action review required">
+          <div className="sd-confirm-head">
+            <ShieldAlert size={14} />
+            <span>Safety Review Gate</span>
+          </div>
+          <p className="sd-confirm-summary">{snap.pendingConfirmation.summary}</p>
+          {snap.pendingConfirmation.risk.reason && (
+            <p className="sd-confirm-reason">{snap.pendingConfirmation.risk.reason}</p>
           )}
-
-          {/* Drawer Tabs */}
-          <div className="sd-tabs">
+          <div className="sd-confirm-actions">
             <button
               type="button"
+              className="sd-btn-confirm"
+              onClick={() =>
+                void spaceDive.resolveConfirmation(snap.pendingConfirmation!.id, 'approve')
+              }
+            >
+              Allow once
+            </button>
+            <button
+              type="button"
+              className="sd-btn-subtle"
+              onClick={() =>
+                void spaceDive.resolveConfirmation(
+                  snap.pendingConfirmation!.id,
+                  'approve_session',
+                )
+              }
+            >
+              Allow session
+            </button>
+            <button
+              type="button"
+              className="sd-btn-deny"
+              onClick={() =>
+                void spaceDive.resolveConfirmation(snap.pendingConfirmation!.id, 'deny')
+              }
+            >
+              Deny
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Single-line subtle reply/status toast when collapsed */}
+      {!expanded && !snap.pendingConfirmation && slashSuggestions.length === 0 && snap.statusLine !== 'Ready' && (
+        <div className={`sd-compact-status state-${snap.state}`}>
+          <span>{snap.statusLine}</span>
+          {snap.lastError && (
+            <button type="button" onClick={() => void spaceDive.openSettings()}>
+              Open Settings
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Progressive-Disclosure Drawer */}
+      {expanded && (
+        <div className="sd-drawer">
+          <div className="sd-tabs" role="tablist" aria-label="Session panels">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === 'session'}
               className={drawerTab === 'session' ? 'active' : ''}
               onClick={() => setDrawerTab('session')}
             >
@@ -433,6 +537,8 @@ export function HudApp() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={drawerTab === 'timeline'}
               className={drawerTab === 'timeline' ? 'active' : ''}
               onClick={() => setDrawerTab('timeline')}
             >
@@ -442,6 +548,8 @@ export function HudApp() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={drawerTab === 'macros'}
               className={drawerTab === 'macros' ? 'active' : ''}
               onClick={() => setDrawerTab('macros')}
             >
@@ -450,9 +558,8 @@ export function HudApp() {
             </button>
           </div>
 
-          {/* Tab Body */}
           {drawerTab === 'session' && (
-            <div className="sd-transcript">
+            <div className="sd-transcript" role="tabpanel">
               {snap.transcript.map((entry) => (
                 <div
                   key={entry.id}
@@ -466,7 +573,7 @@ export function HudApp() {
           )}
 
           {drawerTab === 'timeline' && (
-            <div className="sd-timeline-list">
+            <div className="sd-timeline-list" role="tabpanel">
               {timeline.length === 0 ? (
                 <div className="sd-empty-msg">No actions recorded yet.</div>
               ) : (
@@ -487,7 +594,7 @@ export function HudApp() {
           )}
 
           {drawerTab === 'macros' && (
-            <div className="sd-macro-list">
+            <div className="sd-macro-list" role="tabpanel">
               {BUILTIN_MACROS.map((m) => (
                 <button
                   key={m.id}
@@ -505,7 +612,6 @@ export function HudApp() {
             </div>
           )}
 
-          {/* Dual Speed + Utility Bar */}
           <div className="sd-drawer-footer">
             <div className="sd-speed-group">
               <div className="sd-seg" title="Action speed">
@@ -562,7 +668,7 @@ export function HudApp() {
                 onClick={() =>
                   void spaceDive.setInputMode(snap.inputMode === 'voice' ? 'text' : 'voice')
                 }
-                title="Switch voice/text (Ctrl/Cmd+D)"
+                title="Switch voice/text"
                 aria-label="Switch voice or text"
               >
                 {snap.inputMode === 'voice' ? <Keyboard size={12} /> : <Mic size={12} />}
@@ -579,7 +685,6 @@ export function HudApp() {
             </div>
           </div>
 
-          {/* Telemetry Footer */}
           <div className="sd-meta-strip">
             <span className="sd-provider-label">
               {snap.activeProviderName.split(' ')[0]} · <span className="mono">{snap.activeModel}</span>
@@ -594,28 +699,24 @@ export function HudApp() {
   );
 
   if (isElectronEnv) {
-    return shellContent;
+    return <div className="sd-electron-pad">{shellContent}</div>;
   }
 
   return (
     <div className="sd-studio-stage">
-      {/* Subtle ambient background light (cool + warm neutral, zero purple cliché) */}
       <div className="sd-ambient-glow" aria-hidden="true" />
+
+      <div className="sd-preview-hud-anchor">{shellContent}</div>
 
       <div className="sd-studio-main">
         <StudioSandbox
           studio={studio}
           onChange={(patch) => setStudio((prev) => ({ ...prev, ...patch }))}
           onAskSpaceDive={(prompt) => {
-            setDrawerTab('session');
             void spaceDive.sendUserText(prompt, 'text');
-          }}
-          onSpotlightTarget={(_sel, label) => {
-            void spaceDive.sendUserText(`/spotlight ${label}`, 'text');
           }}
         />
 
-        {/* Quick-launch Macro Dock beneath Luma Studio */}
         <div className="sd-quick-dock" role="toolbar" aria-label="SpaceDive quick actions">
           <button
             type="button"
@@ -657,6 +758,14 @@ export function HudApp() {
             <Eraser size={13} />
             <span>Clear</span>
           </button>
+          <button
+            type="button"
+            id="dock-settings-btn"
+            onClick={() => void spaceDive.openSettings()}
+          >
+            <Settings size={13} />
+            <span>APIs</span>
+          </button>
         </div>
       </div>
 
@@ -665,8 +774,6 @@ export function HudApp() {
         cursor={snap.cursor}
         onDismiss={(id) => void spaceDive.dismissAnnotation(id)}
       />
-
-      <div className="sd-preview-hud-anchor">{shellContent}</div>
     </div>
   );
 }

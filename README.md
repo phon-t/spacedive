@@ -8,7 +8,7 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 
 ## Download
 
-**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.0.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
+**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.1.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
 
 First run: open **Settings → Providers & APIs** and paste an API key (OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama/LM Studio endpoint). No key is bundled.
 

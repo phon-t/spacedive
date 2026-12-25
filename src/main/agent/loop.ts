@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { MODEL_SPEED_PROFILES } from '../../shared/defaults';
+import { MODEL_SPEED_PROFILES, NOTE_COLOR_PRESETS } from '../../shared/defaults';
 import { assessToolCallRisk } from '../../shared/safety';
+import { parseSlashCommand } from '../../shared/slash';
 import {
   getToolsForMode,
   parseComputerAction,
@@ -18,6 +19,8 @@ import type {
   OverlayAnnotation,
   PendingConfirmation,
   ProviderProfile,
+  ReplyMode,
+  RiskCategory,
   SessionMode,
   SessionSnapshot,
   SessionState,
@@ -42,12 +45,15 @@ export interface AgentLoopDeps {
   getSettings: () => SpaceDiveSettings;
   updateSettings: (patch: Partial<SpaceDiveSettings>) => SpaceDiveSettings;
   getMemory: () => MemoryItem[];
+  addMemory?: (text: string) => MemoryItem[];
   captureFrame: (displayId: string | undefined, modelSpeed: ModelSpeed) => Promise<CaptureFrame>;
   resolveDisplay: (displayId?: string) => DisplayInfo;
   executor: ActionExecutor;
   onSnapshot: (snapshot: SessionSnapshot) => void;
   onAudioOutput?: (pcm16Base64: string, sampleRate: number) => void;
   onSpeakText?: (text: string) => void;
+  onStopAudio?: () => void;
+  onOverlayResetInteractive?: () => void;
   createAdapter?: (profile: ProviderProfile) => TurnModelAdapter;
   createRealtime?: typeof createRealtimeSession;
 }
@@ -64,6 +70,7 @@ export class AgentLoop {
   private estimatedCostUsd = 0;
   private statusLine = 'Ready';
   private lastError?: string;
+  private failedHotkeys: string[] = [];
   private budgetWarning?: string;
   private pendingConfirmation?: PendingConfirmation;
   private confirmResolver?: (decision: ConfirmDecision) => void;
@@ -72,6 +79,7 @@ export class AgentLoop {
   private transcript: TranscriptEntry[] = [];
   private timeline: StepEvent[] = [];
   private messages: AgentTurnMessage[] = [];
+  private sessionAllowedCategories = new Set<RiskCategory>();
   private frameDiff = new FrameDiffDetector();
   private cursor: ActionCursorState = {
     visible: false,
@@ -81,6 +89,7 @@ export class AgentLoop {
   };
   private abortController: AbortController | null = null;
   private realtime: RealtimeSession | null = null;
+  private realtimeQueue: Promise<void> = Promise.resolve();
   private frameTimer?: ReturnType<typeof setInterval>;
   private elapsedTimer?: ReturnType<typeof setInterval>;
   private activeRun = false;
@@ -99,7 +108,16 @@ export class AgentLoop {
   private getFallbackProvider(primaryId: string): ProviderProfile | null {
     const settings = this.deps.getSettings();
     if (!settings.fallbackProviderId || settings.fallbackProviderId === primaryId) return null;
-    return settings.providers.find((p) => p.id === settings.fallbackProviderId) ?? null;
+    const candidate = settings.providers.find((p) => p.id === settings.fallbackProviderId) ?? null;
+    if (!candidate) return null;
+    // Realtime-only profiles without a companion model should not be used for REST failover.
+    if (isRealtimeProvider(candidate) && !candidate.companionModel) return null;
+    return candidate;
+  }
+
+  setFailedHotkeys(failed: string[]): void {
+    this.failedHotkeys = failed;
+    this.emit();
   }
 
   private pushTimeline(
@@ -128,19 +146,22 @@ export class AgentLoop {
       this.sessionStartedAt > 0
         ? Math.floor((Date.now() - this.sessionStartedAt) / 1000)
         : 0;
+    const activeModel = isRealtimeProvider(provider) && this.inputMode === 'text' && provider.companionModel
+      ? provider.companionModel
+      : settings.modelSpeed === 'fastest' && provider.fastestModel
+        ? provider.fastestModel
+        : provider.model;
 
     return {
       sessionId: this.sessionId,
       state: this.state,
       mode: settings.mode,
       inputMode: this.inputMode,
+      replyMode: settings.replyMode ?? (settings.autoSpeakReplies ? 'voice' : 'text'),
       muted: this.muted,
       speaking: this.speaking,
       activeProviderName: provider.name,
-      activeModel:
-        settings.modelSpeed === 'fastest' && provider.fastestModel
-          ? provider.fastestModel
-          : provider.model,
+      activeModel,
       isRealtime: isRealtimeProvider(provider),
       actionSpeed: settings.actionSpeed,
       modelSpeed: settings.modelSpeed,
@@ -151,6 +172,7 @@ export class AgentLoop {
       skippedFrames: this.frameDiff.skippedCount,
       overlayStyle: { ...settings.overlayStyle },
       lastError: this.lastError,
+      failedHotkeys: this.failedHotkeys.length > 0 ? [...this.failedHotkeys] : undefined,
       pendingConfirmation: this.pendingConfirmation
         ? { ...this.pendingConfirmation }
         : undefined,
@@ -187,16 +209,14 @@ export class AgentLoop {
     }
   }
 
-  private pruneOldImages(): void {
-    // Keep only the most recent 2 screenshots in RAM for privacy and low memory usage.
+  private pruneHistory(): void {
+    // Keep only the latest 2 screenshots in RAM for privacy and low memory usage.
     let seen = 0;
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const m = this.messages[i];
       if (m.image) {
         seen++;
-        if (seen > 2) {
-          m.image = undefined;
-        }
+        if (seen > 2) m.image = undefined;
       }
       if (m.toolResults) {
         for (const tr of m.toolResults) {
@@ -210,6 +230,16 @@ export class AgentLoop {
         }
       }
     }
+    // Trim very old text history safely at a user boundary so tool_call/result pairs stay intact.
+    if (this.messages.length > 48) {
+      let cut = this.messages.length - 36;
+      while (cut < this.messages.length && this.messages[cut].role !== 'user') {
+        cut++;
+      }
+      if (cut > 0 && cut < this.messages.length) {
+        this.messages.splice(0, cut);
+      }
+    }
   }
 
   private checkBudgets(): boolean {
@@ -220,7 +250,7 @@ export class AgentLoop {
     if (maxStepsPerTask > 0) {
       const ratio = this.stepCount / maxStepsPerTask;
       if (ratio >= 1) {
-        this.budgetWarning = `Paused at ${maxStepsPerTask} steps (task step limit). Continue or raise limit in Settings.`;
+        this.budgetWarning = `Paused at ${maxStepsPerTask} steps (task step limit).`;
         return true;
       }
       if (ratio >= warnThreshold) {
@@ -243,36 +273,50 @@ export class AgentLoop {
     return false;
   }
 
-  async startSession(): Promise<void> {
+  private ensureSessionStarted(): void {
     if (this.sessionStartedAt === 0) {
       this.sessionId = randomUUID();
       this.sessionStartedAt = Date.now();
       this.messages = [];
       this.transcript = [];
+      this.timeline = [];
       this.stepCount = 0;
+      this.estimatedCostUsd = 0;
+      this.lastLatencyMs = undefined;
       this.budgetWarning = undefined;
       this.lastError = undefined;
+      this.sessionAllowedCategories.clear();
+      this.frameDiff.reset();
       this.deps.executor.resetCursorBaseline();
     }
-
     if (!this.elapsedTimer) {
       this.elapsedTimer = setInterval(() => {
         if (this.state !== 'idle') this.emit();
       }, 1000);
     }
+  }
 
+  async startSession(): Promise<void> {
+    this.ensureSessionStarted();
     const provider = this.getActiveProvider();
 
     if (isRealtimeProvider(provider) && this.inputMode === 'voice') {
-      await this.connectRealtime(provider);
-      this.state = 'listening';
-      this.statusLine = `Listening live (${provider.name})`;
+      try {
+        await this.connectRealtime(provider);
+        this.state = 'listening';
+        this.statusLine = `Listening live (${provider.name})`;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        this.state = 'error';
+        this.statusLine = this.lastError.slice(0, 90);
+        this.addTranscript('system', `Voice connection failed: ${this.lastError}`, { status: 'error' });
+      }
     } else {
       this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
       this.statusLine =
         this.state === 'listening'
           ? 'Listening — speak or type anytime'
-          : 'Session ready — type or unmute';
+          : 'Ready — type an instruction or "/" for commands';
     }
     this.emit();
   }
@@ -292,43 +336,67 @@ export class AgentLoop {
     const tools = getToolsForMode(settings.mode);
     const factory = this.deps.createRealtime ?? createRealtimeSession;
 
-    const session = factory(provider, systemPrompt, tools, {
-      onTranscriptUser: (text) => {
-        this.addTranscript('user', text, { source: 'voice' });
-        this.emit();
+    const session = factory(
+      provider,
+      systemPrompt,
+      tools,
+      {
+        onTranscriptUser: (text) => {
+          this.addTranscript('user', text, { source: 'voice' });
+          this.emit();
+        },
+        onTranscriptAssistant: (text, isFinal) => {
+          if (isFinal) {
+            this.addTranscript('assistant', text, { source: 'voice' });
+          } else {
+            this.statusLine = text.slice(0, 90);
+          }
+          this.emit();
+        },
+        onAudioOutput: (pcm, rate) => {
+          const s = this.deps.getSettings();
+          if (s.replyMode === 'text') return;
+          this.speaking = true;
+          this.deps.onAudioOutput?.(pcm, rate);
+        },
+        onSpeechStart: () => {
+          this.speaking = false;
+          this.deps.onStopAudio?.();
+          this.realtime?.interrupt();
+        },
+        onToolCall: (call) => {
+          // Serialize realtime tool calls in FIFO order so clicks never interleave.
+          this.realtimeQueue = this.realtimeQueue
+            .then(() => this.handleRealtimeToolCall(call))
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              this.addTranscript('system', `Tool error: ${msg}`, { status: 'error' });
+              this.emit();
+            });
+        },
+        onError: (err) => {
+          this.lastError = err;
+          this.state = 'error';
+          this.statusLine = `Realtime error: ${err.slice(0, 80)}`;
+          this.addTranscript('system', `Realtime error: ${err}`, { status: 'error' });
+          this.emit();
+        },
+        onClose: (reason) => {
+          if (this.realtime === session) {
+            this.realtime = null;
+            this.stopFramePump();
+            if (reason) {
+              this.lastError = reason;
+              this.state = 'error';
+              this.statusLine = reason.slice(0, 80);
+              this.emit();
+            }
+          }
+        },
       },
-      onTranscriptAssistant: (text, isFinal) => {
-        if (isFinal) {
-          this.addTranscript('assistant', text, { source: 'voice' });
-        } else {
-          this.statusLine = text.slice(0, 90);
-        }
-        this.emit();
-      },
-      onAudioOutput: (pcm, rate) => {
-        this.speaking = true;
-        this.deps.onAudioOutput?.(pcm, rate);
-      },
-      onSpeechStart: () => {
-        this.speaking = false;
-        this.interrupt('User spoke');
-      },
-      onToolCall: (call) => {
-        void this.handleRealtimeToolCall(call);
-      },
-      onError: (err) => {
-        this.lastError = err;
-        this.state = 'error';
-        this.statusLine = `Realtime error: ${err.slice(0, 80)}`;
-        this.emit();
-      },
-      onClose: () => {
-        if (this.realtime === session) {
-          this.realtime = null;
-          this.stopFramePump();
-        }
-      },
-    });
+      settings.modelSpeed,
+      settings.replyMode ?? 'voice',
+    );
 
     if (!session) return;
     await session.connect();
@@ -352,7 +420,7 @@ export class AgentLoop {
       } catch {
         // Skip transient capture errors
       }
-    }, Math.max(250, interval * 2));
+    }, Math.max(400, interval * 2));
   }
 
   private stopFramePump(): void {
@@ -369,14 +437,27 @@ export class AgentLoop {
       this.realtime = null;
     }
     this.speaking = false;
+    this.deps.onStopAudio?.();
   }
 
   private async handleRealtimeToolCall(call: ToolCall): Promise<void> {
+    if (this.checkBudgets()) {
+      this.state = 'paused';
+      this.statusLine = this.budgetWarning ?? 'Budget cap reached';
+      this.realtime?.sendToolResult(call.id, call.name, this.statusLine);
+      this.emit();
+      return;
+    }
     if (!this.abortController) {
       this.abortController = new AbortController();
     }
-    const result = await this.executeSingleTool(call, this.abortController.signal);
-    this.realtime?.sendToolResult(call.id, call.name, result.output);
+    try {
+      const result = await this.executeSingleTool(call, this.abortController.signal);
+      this.realtime?.sendToolResult(call.id, call.name, result.output);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.realtime?.sendToolResult(call.id, call.name, `Tool failed: ${msg}`);
+    }
     this.emit();
   }
 
@@ -392,6 +473,8 @@ export class AgentLoop {
     this.cursor = { ...this.cursor, visible: false, clicking: false, dragging: false };
     this.sessionStartedAt = 0;
     this.stepCount = 0;
+    this.sessionAllowedCategories.clear();
+    this.deps.onOverlayResetInteractive?.();
     this.emit();
   }
 
@@ -400,6 +483,7 @@ export class AgentLoop {
     this.abortController = null;
     this.realtime?.interrupt();
     this.speaking = false;
+    this.deps.onStopAudio?.();
     this.queuedSteering = undefined;
     this.clearPendingConfirm('deny');
     if (this.state === 'acting' || this.state === 'thinking' || this.state === 'awaiting_confirm') {
@@ -410,31 +494,111 @@ export class AgentLoop {
     this.emit();
   }
 
+  private handleSlash(text: string): boolean {
+    const slash = parseSlashCommand(text);
+    if (!slash) return false;
+    const arg = slash.arg.trim();
+
+    switch (slash.command) {
+      case '/teach':
+        this.setMode('teach');
+        return true;
+      case '/act':
+        this.setMode('act');
+        return true;
+      case '/clear':
+        this.clearAnnotations();
+        this.addTranscript('action', 'Cleared overlay annotations', { source: 'tool', status: 'ok' });
+        this.statusLine = 'Overlay cleared';
+        this.emit();
+        return true;
+      case '/note': {
+        const preset = NOTE_COLOR_PRESETS.find((p) => p.name.toLowerCase() === (arg || 'amber').toLowerCase());
+        if (!preset) {
+          this.addTranscript('system', 'Choose a note theme: slate, amber, mint, sky, coral, or paper.');
+          this.emit();
+          return true;
+        }
+        const s = this.deps.getSettings();
+        this.deps.updateSettings({
+          overlayStyle: {
+            ...s.overlayStyle,
+            noteBackground: preset.background,
+            noteTextColor: preset.textColor,
+            accentColor: preset.accentColor,
+          },
+        });
+        this.annotations = this.annotations.map((a) =>
+          a.kind === 'note'
+            ? { ...a, background: preset.background, textColor: preset.textColor, color: preset.accentColor }
+            : { ...a, color: preset.accentColor },
+        );
+        this.addTranscript('system', `Switched note theme to ${preset.name}.`);
+        this.emit();
+        return true;
+      }
+      case '/speed': {
+        if (arg === 'deliberate' || arg === 'balanced' || arg === 'fast') {
+          this.setSpeeds({ actionSpeed: arg });
+          this.addTranscript('system', `Action speed set to ${arg}.`);
+        } else {
+          this.addTranscript('system', 'Usage: /speed deliberate | balanced | fast');
+        }
+        this.emit();
+        return true;
+      }
+      case '/model': {
+        if (arg === 'default' || arg === 'fastest') {
+          this.setSpeeds({ modelSpeed: arg });
+          this.addTranscript('system', `Model speed set to ${arg}.`);
+        } else {
+          this.addTranscript('system', 'Usage: /model default | fastest');
+        }
+        this.emit();
+        return true;
+      }
+      case '/reply': {
+        if (arg === 'text' || arg === 'voice') {
+          this.setReplyMode(arg);
+        } else {
+          this.addTranscript('system', 'Usage: /reply text | voice');
+          this.emit();
+        }
+        return true;
+      }
+      case '/remember': {
+        if (arg && this.deps.addMemory) {
+          this.deps.addMemory(arg);
+          this.addTranscript('system', `Saved to memory: "${arg}"`);
+        } else {
+          this.addTranscript('system', 'Usage: /remember <preference>');
+        }
+        this.emit();
+        return true;
+      }
+      case '/stop':
+        this.interrupt('Stopped via /stop');
+        return true;
+      default:
+        return false;
+    }
+  }
+
   async sendUserText(text: string, source: 'text' | 'voice' = 'text'): Promise<void> {
     const clean = text.trim();
     if (!clean) return;
 
-    // Immediate voice/text stop shortcut
     if (/^(stop|halt|cancel|abort|never\s*mind|freeze)[.!]?$/i.test(clean)) {
       this.interrupt('Stopped on command');
       return;
     }
 
-    if (this.sessionStartedAt === 0) {
-      this.sessionId = randomUUID();
-      this.sessionStartedAt = Date.now();
-      this.stepCount = 0;
-      if (!this.elapsedTimer) {
-        this.elapsedTimer = setInterval(() => {
-          if (this.state !== 'idle') this.emit();
-        }, 1000);
-      }
-    }
+    if (this.handleSlash(clean)) return;
 
+    this.ensureSessionStarted();
     this.lastError = undefined;
     this.addTranscript('user', clean, { source });
 
-    // If a live realtime WS session is active, steer it directly.
     if (this.realtime) {
       this.realtime.sendText(clean);
       this.state = 'thinking';
@@ -443,7 +607,6 @@ export class AgentLoop {
       return;
     }
 
-    // If a turn-based loop is currently running, cancel and steer immediately!
     if (this.activeRun) {
       this.queuedSteering = { text: clean, source };
       this.abortController?.abort();
@@ -471,10 +634,9 @@ export class AgentLoop {
         const provider = this.getActiveProvider();
         const adapterFactory = this.deps.createAdapter ?? createTurnAdapter;
         const adapter = adapterFactory(provider);
-        const display = this.deps.resolveDisplay(settings.preferredDisplayId);
+        const turnDisplay = this.deps.resolveDisplay(settings.preferredDisplayId);
         const tools = getToolsForMode(settings.mode);
 
-        // Capture initial screen state in memory
         this.state = 'thinking';
         this.statusLine = 'Observing screen…';
         this.emit();
@@ -490,12 +652,8 @@ export class AgentLoop {
           );
         }
 
-        this.messages.push({
-          role: 'user',
-          text: promptText,
-          image: frame,
-        });
-        this.pruneOldImages();
+        this.messages.push({ role: 'user', text: promptText, image: frame });
+        this.pruneHistory();
         promptText = undefined;
 
         let finished = false;
@@ -510,22 +668,27 @@ export class AgentLoop {
           }
 
           const currentSettings = this.deps.getSettings();
+          const activeModelLabel =
+            currentSettings.modelSpeed === 'fastest' && provider.fastestModel
+              ? provider.fastestModel
+              : provider.companionModel || provider.model;
           const systemPrompt = buildSystemPrompt({
             mode: currentSettings.mode,
             settings: currentSettings,
             memory: this.deps.getMemory(),
-            screenWidth: display.width,
-            screenHeight: display.height,
+            screenWidth: turnDisplay.width,
+            screenHeight: turnDisplay.height,
             platform: process.platform,
           });
 
           this.state = 'thinking';
-          this.statusLine = `Thinking (${provider.name})…`;
-          this.pushTimeline('plan', `Plan via ${provider.model}`, 'running');
+          this.statusLine = `Thinking (${activeModelLabel})…`;
+          this.pushTimeline('plan', `Plan via ${activeModelLabel}`, 'running');
           this.emit();
 
           const t0 = Date.now();
           let resp;
+          let usedProviderKind: ProviderProfile['kind'] = adapter.profile.kind;
           try {
             resp = await adapter.runTurn({
               systemPrompt,
@@ -545,6 +708,7 @@ export class AgentLoop {
             this.pushTimeline('plan', `Failover → ${fb.name}`, 'running');
             this.emit();
             const fbAdapter = adapterFactory(fb);
+            usedProviderKind = fbAdapter.profile.kind;
             resp = await fbAdapter.runTurn({
               systemPrompt,
               messages: this.messages,
@@ -553,9 +717,9 @@ export class AgentLoop {
               signal: controller.signal,
             });
           }
+
           const turnMs = Date.now() - t0;
           this.lastLatencyMs = turnMs;
-          // Lightweight conservative estimate (~$0.002/default vision turn, ~$0.0006/fastest)
           this.estimatedCostUsd += currentSettings.modelSpeed === 'fastest' ? 0.0006 : 0.002;
           this.pushTimeline(
             'plan',
@@ -570,7 +734,9 @@ export class AgentLoop {
 
           if (resp.text) {
             this.addTranscript('assistant', resp.text, { source: promptSource });
-            if (currentSettings.autoSpeakReplies && !this.muted) {
+            const shouldSpeak =
+              (currentSettings.replyMode ?? (currentSettings.autoSpeakReplies ? 'voice' : 'text')) === 'voice';
+            if (shouldSpeak && !this.muted) {
               this.deps.onSpeakText?.(resp.text);
             }
           }
@@ -579,6 +745,8 @@ export class AgentLoop {
             role: 'assistant',
             text: resp.text,
             toolCalls: resp.toolCalls,
+            rawAssistant: resp.rawAssistant,
+            rawProviderKind: usedProviderKind,
           });
 
           if (resp.toolCalls.length === 0) {
@@ -588,40 +756,65 @@ export class AgentLoop {
             break;
           }
 
+          // Execute tool calls while GUARANTEEING every call.id receives a matching ToolResult
+          // (prevents HTTP 400 orphaned tool_calls on abort, deny, finish, pause, or error).
           const results: ToolResult[] = [];
-          for (const call of resp.toolCalls) {
-            if (controller.signal.aborted) break;
-            const tr = await this.executeSingleTool(call, controller.signal);
-            results.push(tr);
-            this.pushTimeline(
-              call.name === 'finish'
-                ? 'done'
-                : currentSettings.mode === 'teach'
-                  ? 'teach'
-                  : 'act',
-              summarizeToolCall(call),
-              tr.ok ? 'ok' : 'blocked',
-            );
-            if (call.name === 'finish') {
-              finished = true;
-              this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
-              this.statusLine = String(call.args.summary ?? 'Task complete');
-              break;
+          const answeredIds = new Set<string>();
+          let denied = false;
+          try {
+            for (const call of resp.toolCalls) {
+              if (controller.signal.aborted || denied) break;
+              const tr = await this.executeSingleTool(call, controller.signal, turnDisplay);
+              results.push(tr);
+              answeredIds.add(call.id);
+              this.pushTimeline(
+                call.name === 'finish'
+                  ? 'done'
+                  : currentSettings.mode === 'teach'
+                    ? 'teach'
+                    : 'act',
+                summarizeToolCall(call),
+                tr.ok ? 'ok' : 'blocked',
+              );
+              if (tr.output.startsWith('User denied')) {
+                denied = true;
+                finished = true;
+                this.state = 'paused';
+                this.statusLine = 'Action denied — paused for instructions';
+                break;
+              }
+              if (call.name === 'finish') {
+                finished = true;
+                this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+                this.statusLine = String(call.args.summary ?? 'Task complete');
+                break;
+              }
+              if ((this.state as SessionState) === 'paused') {
+                finished = true;
+                break;
+              }
             }
-            if ((this.state as SessionState) === 'paused') {
-              finished = true;
-              break;
+          } finally {
+            for (const call of resp.toolCalls) {
+              if (!answeredIds.has(call.id)) {
+                results.push({
+                  toolCallId: call.id,
+                  name: call.name,
+                  ok: false,
+                  output: denied
+                    ? 'Skipped because the previous action was denied by the user.'
+                    : 'Skipped because execution was interrupted.',
+                });
+              }
             }
-          }
-
-          if (results.length > 0) {
-            this.messages.push({ role: 'tool', toolResults: results });
-            this.pruneOldImages();
+            if (results.length > 0) {
+              this.messages.push({ role: 'tool', toolResults: results });
+              this.pruneHistory();
+            }
           }
           this.emit();
         }
 
-        // If user sent a steering prompt mid-execution, pick it up immediately!
         if (this.queuedSteering) {
           const next = this.queuedSteering;
           this.queuedSteering = undefined;
@@ -633,6 +826,7 @@ export class AgentLoop {
       if (this.queuedSteering) {
         const next = this.queuedSteering;
         this.queuedSteering = undefined;
+        promptText = next.text;
         this.activeRun = false;
         await this.runTurnLoop(next.text, next.source);
         return;
@@ -656,11 +850,14 @@ export class AgentLoop {
     }
   }
 
-  private async executeSingleTool(call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
+  private async executeSingleTool(
+    call: ToolCall,
+    signal: AbortSignal,
+    fixedDisplay?: DisplayInfo,
+  ): Promise<ToolResult> {
     const settings = this.deps.getSettings();
     const summary = summarizeToolCall(call);
 
-    // Enforce Teach mode boundary
     const computerAction = parseComputerAction(call);
     if (computerAction && settings.mode === 'teach') {
       this.addTranscript('action', `Blocked in Teach mode: ${summary}`, {
@@ -675,8 +872,12 @@ export class AgentLoop {
       };
     }
 
-    // Safety review gate for risky actions
-    const risk = assessToolCallRisk(call, settings.safety, settings.customInstructions);
+    // Safety review gate (sessionAllowedCategories kept in RAM only!).
+    const safetyView = {
+      ...settings.safety,
+      sessionAllowedCategories: Array.from(this.sessionAllowedCategories),
+    };
+    const risk = assessToolCallRisk(call, safetyView, settings.customInstructions);
     if (risk.requiresConfirm) {
       const decision = await this.awaitConfirmation(call, summary, risk);
       if (decision === 'deny' || signal.aborted) {
@@ -689,20 +890,14 @@ export class AgentLoop {
         };
       }
       if (decision === 'approve_session' && risk.category) {
-        const allowed = Array.from(
-          new Set([...settings.safety.sessionAllowedCategories, risk.category]),
-        );
-        this.deps.updateSettings({
-          safety: { ...settings.safety, sessionAllowedCategories: allowed },
-        });
+        this.sessionAllowedCategories.add(risk.category);
       }
     }
 
     this.stepCount++;
 
-    // Handle overlay tools
     if (call.name === 'clear_annotations') {
-      this.annotations = [];
+      this.clearAnnotations();
       this.addTranscript('action', 'Cleared overlay annotations', { source: 'tool', status: 'ok' });
       this.emit();
       return { toolCallId: call.id, name: call.name, ok: true, output: 'Cleared all overlay marks.' };
@@ -731,9 +926,7 @@ export class AgentLoop {
     );
     if (ann) {
       this.annotations.push(ann);
-      if (this.annotations.length > 24) {
-        this.annotations.shift();
-      }
+      if (this.annotations.length > 24) this.annotations.shift();
       this.addTranscript('action', summary, { source: 'tool', status: 'ok' });
       this.emit();
       return { toolCallId: call.id, name: call.name, ok: true, output: `Overlay updated: ${summary}` };
@@ -757,24 +950,24 @@ export class AgentLoop {
       return { toolCallId: call.id, name: call.name, ok: true, output: sum };
     }
 
-    // Execute OS computer action
     if (computerAction) {
       this.state = 'acting';
       this.statusLine = summary;
       this.emit();
 
-      const display = this.deps.resolveDisplay(settings.preferredDisplayId);
+      const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
       const outcome = await this.deps.executor.run(computerAction, display, {
         speed: settings.actionSpeed,
         driverMode: settings.inputDriver,
         dryRun: settings.dryRun,
         humanInputPriority: settings.safety.humanInputPriority,
+        mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
         signal,
       });
 
       if (outcome.supersededByHuman) {
         this.state = 'paused';
-        this.statusLine = 'Paused — you took control with your mouse';
+        this.statusLine = 'Paused — you moved the mouse';
         this.addTranscript('system', this.statusLine, { status: 'paused' });
         this.emit();
         return {
@@ -790,7 +983,6 @@ export class AgentLoop {
         status: 'ok',
       });
 
-      // Capture post-action screen state so the model sees immediate feedback
       let frame: CaptureFrame | undefined;
       try {
         frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
@@ -821,6 +1013,9 @@ export class AgentLoop {
     summary: string,
     risk: PendingConfirmation['risk'],
   ): Promise<ConfirmDecision> {
+    if (this.confirmResolver) {
+      this.clearPendingConfirm('deny');
+    }
     const settings = this.deps.getSettings();
     const timeoutSec = settings.safety.confirmTimeoutSec;
     const id = `cfm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -843,6 +1038,11 @@ export class AgentLoop {
       if (timeoutSec > 0) {
         this.confirmTimer = setTimeout(() => {
           this.clearPendingConfirm('deny');
+          if (this.state === 'awaiting_confirm') {
+            this.state = 'paused';
+            this.statusLine = 'Review timed out — action cancelled';
+            this.emit();
+          }
         }, timeoutSec * 1000);
       }
     });
@@ -854,6 +1054,9 @@ export class AgentLoop {
     if (decision !== 'deny' && this.state === 'awaiting_confirm') {
       this.state = 'acting';
       this.statusLine = 'Approved — continuing…';
+    } else if (decision === 'deny' && this.state === 'awaiting_confirm') {
+      this.state = 'paused';
+      this.statusLine = 'Denied — paused';
     }
     this.emit();
   }
@@ -872,7 +1075,18 @@ export class AgentLoop {
   setMode(mode: SessionMode): void {
     this.deps.updateSettings({ mode });
     this.cursor = { ...this.cursor, mode };
-    this.addTranscript('system', `Switched to ${mode === 'teach' ? 'Teach (annotations only)' : 'Act (control enabled)'} mode.`);
+    this.addTranscript('system', `Switched to ${mode === 'teach' ? 'Teach (draw & explain only)' : 'Act (control enabled)'} mode.`);
+    this.emit();
+  }
+
+  setReplyMode(mode: ReplyMode): void {
+    this.deps.updateSettings({ replyMode: mode, autoSpeakReplies: mode === 'voice' });
+    this.realtime?.setReplyMode(mode);
+    if (mode === 'text') {
+      this.speaking = false;
+      this.deps.onStopAudio?.();
+    }
+    this.addTranscript('system', `Replies switched to ${mode === 'voice' ? 'spoken voice' : 'on-screen text'}.`);
     this.emit();
   }
 
@@ -893,6 +1107,8 @@ export class AgentLoop {
           await this.connectRealtime(provider);
         } catch (err) {
           this.lastError = err instanceof Error ? err.message : String(err);
+          this.state = 'error';
+          this.statusLine = this.lastError.slice(0, 80);
         }
       }
       if (this.state === 'idle' || this.state === 'paused') {
@@ -905,10 +1121,13 @@ export class AgentLoop {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    if (muted && this.state === 'listening') {
-      this.state = 'paused';
-      this.statusLine = 'Microphone muted';
-    } else if (!muted && this.inputMode === 'voice' && (this.state === 'paused' || this.state === 'idle')) {
+    if (muted) {
+      this.deps.onStopAudio?.();
+      if (this.state === 'listening') {
+        this.state = 'paused';
+        this.statusLine = 'Microphone muted';
+      }
+    } else if (this.inputMode === 'voice' && (this.state === 'paused' || this.state === 'idle')) {
       this.state = 'listening';
       this.statusLine = 'Listening';
     }
@@ -930,11 +1149,15 @@ export class AgentLoop {
 
   dismissAnnotation(id: string): void {
     this.annotations = this.annotations.filter((a) => a.id !== id);
+    if (this.annotations.length === 0) {
+      this.deps.onOverlayResetInteractive?.();
+    }
     this.emit();
   }
 
   clearAnnotations(): void {
     this.annotations = [];
+    this.deps.onOverlayResetInteractive?.();
     this.emit();
   }
 

@@ -1,4 +1,4 @@
-import type { ConnectionTestResult, ProviderProfile } from '../../shared/types';
+import type { ConnectionTestResult, ModelSpeed, ProviderProfile, ReplyMode } from '../../shared/types';
 import type { ToolSchema } from '../../shared/tools';
 import { AnthropicAdapter, testAnthropic } from './anthropic';
 import type { TurnModelAdapter } from './base';
@@ -20,12 +20,25 @@ export function createTurnAdapter(profile: ProviderProfile): TurnModelAdapter {
     case 'anthropic':
       return new AnthropicAdapter(profile);
     case 'gemini':
-    case 'gemini-live':
       return new GeminiAdapter(profile);
+    case 'gemini-live': {
+      // Automatically route REST text turns to companion model (never send Live-only ID to generateContent).
+      const companion = profile.companionModel?.trim() || 'gemini-4-hydrogen';
+      return new GeminiAdapter({ ...profile, kind: 'gemini', model: companion, companionModel: companion });
+    }
     case 'openai-compatible':
-    case 'openai-realtime':
-    default:
       return new OpenAICompatibleAdapter(profile);
+    case 'openai-realtime': {
+      const companion = profile.companionModel?.trim() || 'gpt-6.2-sol';
+      return new OpenAICompatibleAdapter({
+        ...profile,
+        kind: 'openai-compatible',
+        model: companion,
+        companionModel: companion,
+      });
+    }
+    default:
+      throw new Error(`Unsupported provider protocol: "${String(profile.kind)}"`);
   }
 }
 
@@ -34,12 +47,14 @@ export function createRealtimeSession(
   systemPrompt: string,
   tools: ToolSchema[],
   callbacks: RealtimeCallbacks,
+  modelSpeed: ModelSpeed = 'default',
+  replyMode: ReplyMode = 'voice',
 ): RealtimeSession | null {
   if (profile.kind === 'openai-realtime') {
-    return new OpenAIRealtimeSession(profile, systemPrompt, tools, callbacks);
+    return new OpenAIRealtimeSession(profile, systemPrompt, tools, callbacks, modelSpeed, replyMode);
   }
   if (profile.kind === 'gemini-live') {
-    return new GeminiLiveSession(profile, systemPrompt, tools, callbacks);
+    return new GeminiLiveSession(profile, systemPrompt, tools, callbacks, modelSpeed, replyMode);
   }
   return null;
 }
@@ -51,5 +66,8 @@ export async function testProviderConnection(profile: ProviderProfile): Promise<
   if (profile.kind === 'gemini' || profile.kind === 'gemini-live') {
     return testGemini(profile);
   }
-  return testOpenAICompatible(profile);
+  if (profile.kind === 'openai-compatible' || profile.kind === 'openai-realtime') {
+    return testOpenAICompatible(profile);
+  }
+  return { ok: false, latencyMs: 0, message: `Unknown protocol: ${String(profile.kind)}` };
 }

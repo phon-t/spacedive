@@ -29,14 +29,12 @@ interface StudioSandboxProps {
   studio: StudioState;
   onChange: (patch: Partial<StudioState>) => void;
   onAskSpaceDive: (prompt: string) => void;
-  onSpotlightTarget: (selector: string, label: string) => void;
 }
 
 export function StudioSandbox({
   studio,
   onChange,
   onAskSpaceDive,
-  onSpotlightTarget,
 }: StudioSandboxProps) {
   const [exportFormat, setExportFormat] = useState<'PNG' | 'TIFF' | 'WEBP'>('PNG');
 
@@ -91,12 +89,7 @@ export function StudioSandbox({
               type="button"
               id="stx-mask-btn"
               className={`stx-mini-pill ${studio.maskEnabled ? 'active' : ''}`}
-              onClick={() => {
-                onChange({ maskEnabled: !studio.maskEnabled });
-                if (!studio.maskEnabled) {
-                  onSpotlightTarget('#stx-mask-btn', 'Layer Mask active');
-                }
-              }}
+              onClick={() => onChange({ maskEnabled: !studio.maskEnabled })}
               title="Toggle non-destructive layer mask"
             >
               <Sparkles size={10} />

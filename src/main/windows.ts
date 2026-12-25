@@ -1,12 +1,6 @@
 import { BrowserWindow, screen } from 'electron';
 import { join } from 'node:path';
 
-export interface WindowBundle {
-  hud: BrowserWindow;
-  overlay: BrowserWindow;
-  settings: BrowserWindow | null;
-}
-
 function getPreloadPath(): string {
   return join(__dirname, 'preload.js');
 }
@@ -17,14 +11,14 @@ function getRendererEntry(file: string): string {
 
 export function createHudWindow(excludeFromCapture: boolean): BrowserWindow {
   const primary = screen.getPrimaryDisplay().workArea;
-  const width = 460;
-  const height = 76;
+  const width = 472;
+  const height = 74;
 
   const win = new BrowserWindow({
     width,
     height,
     x: Math.round(primary.x + (primary.width - width) / 2),
-    y: primary.y + 18,
+    y: primary.y + 14,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -43,20 +37,21 @@ export function createHudWindow(excludeFromCapture: boolean): BrowserWindow {
   if (excludeFromCapture) {
     win.setContentProtection(true);
   }
-  win.setAlwaysOnTop(true, 'floating');
+  // HUD MUST always sit above the fullscreen overlay window ('floating').
+  win.setAlwaysOnTop(true, 'screen-saver');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   void win.loadFile(getRendererEntry('index.html'));
   return win;
 }
 
-export function createOverlayWindow(excludeFromCapture: boolean): BrowserWindow {
-  const primary = screen.getPrimaryDisplay().bounds;
+export function createOverlayWindow(excludeFromCapture: boolean, preferredDisplayId?: string): BrowserWindow {
+  const target = getTargetBounds(preferredDisplayId);
 
   const win = new BrowserWindow({
-    x: primary.x,
-    y: primary.y,
-    width: primary.width,
-    height: primary.height,
+    x: target.x,
+    y: target.y,
+    width: target.width,
+    height: target.height,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -77,23 +72,37 @@ export function createOverlayWindow(excludeFromCapture: boolean): BrowserWindow 
   if (excludeFromCapture) {
     win.setContentProtection(true);
   }
-  // Click-through overlay by default; toggled interactive only while hovering a note's X button.
+  // Click-through overlay sitting BELOW hudWin ('screen-saver').
   win.setIgnoreMouseEvents(true, { forward: true });
-  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setAlwaysOnTop(true, 'floating');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   void win.loadFile(getRendererEntry('overlay.html'));
   return win;
 }
 
+export function getTargetBounds(preferredDisplayId?: string) {
+  const all = screen.getAllDisplays();
+  const target =
+    (preferredDisplayId ? all.find((d) => String(d.id) === preferredDisplayId) : undefined) ??
+    screen.getPrimaryDisplay();
+  return target.bounds;
+}
+
+export function syncOverlayBounds(win: BrowserWindow | null, preferredDisplayId?: string): void {
+  if (!win || win.isDestroyed()) return;
+  const b = getTargetBounds(preferredDisplayId);
+  win.setBounds(b, false);
+}
+
 export function createSettingsWindow(): BrowserWindow {
   const win = new BrowserWindow({
-    width: 920,
-    height: 660,
-    minWidth: 740,
-    minHeight: 520,
+    width: 960,
+    height: 680,
+    minWidth: 760,
+    minHeight: 540,
     title: 'SpaceDive Settings',
     autoHideMenuBar: true,
-    backgroundColor: '#0d1015',
+    backgroundColor: '#07090d',
     webPreferences: {
       preload: getPreloadPath(),
       contextIsolation: true,
@@ -105,8 +114,12 @@ export function createSettingsWindow(): BrowserWindow {
   return win;
 }
 
-export function resizeHudWindow(win: BrowserWindow, expanded: boolean): void {
+export function resizeHudHeight(win: BrowserWindow, heightPx: number): void {
+  if (win.isDestroyed()) return;
   const [currentW] = win.getSize();
-  const targetH = expanded ? 430 : 76;
-  win.setSize(currentW, targetH, true);
+  const clampedH = Math.max(66, Math.min(620, Math.round(heightPx)));
+  const [, currentH] = win.getSize();
+  if (Math.abs(currentH - clampedH) > 2) {
+    win.setSize(currentW, clampedH, false);
+  }
 }

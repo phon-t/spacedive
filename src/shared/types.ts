@@ -2,6 +2,8 @@ export type Platform = 'darwin' | 'win32' | 'linux';
 
 export type SessionMode = 'act' | 'teach';
 
+export type ReplyMode = 'text' | 'voice';
+
 export type SessionState =
   | 'idle'
   | 'listening'
@@ -32,9 +34,15 @@ export interface ProviderProfile {
   apiKey: string;
   model: string;
   fastestModel?: string;
+  /** Companion REST model when a realtime-only profile is used in text mode. */
+  companionModel?: string;
   voice?: string;
   supportsVision: boolean;
   supportsRealtimeVoice: boolean;
+  docsUrl?: string;
+  setupHint?: string;
+  /** True when the key came from process.env (kept ephemeral, never saved to disk). */
+  apiKeyFromEnv?: boolean;
   headers?: Record<string, string>;
   /** Optional custom STT endpoint (OpenAI-compatible /audio/transcriptions). */
   sttBaseUrl?: string;
@@ -66,11 +74,13 @@ export interface SafetyConfig {
   confirmHighRisk: boolean;
   /** Seconds before auto-cancelling (0 = wait indefinitely until human acts). */
   confirmTimeoutSec: number;
-  /** Auto-pause execution if human moves mouse or presses a key. */
+  /** Auto-pause execution if human moves mouse noticeably. */
   humanInputPriority: boolean;
+  /** Minimum physical cursor delta (logical px) to pause (reduces jitter false positives). */
+  mouseTakeoverThresholdPx?: number;
   /** Additional user-defined patterns that always require confirmation. */
   customConfirmKeywords: string[];
-  /** Actions auto-approved for the rest of the session. */
+  /** Actions auto-approved for the rest of the session (kept in RAM only). */
   sessionAllowedCategories: RiskCategory[];
 }
 
@@ -105,6 +115,8 @@ export interface SpaceDiveSettings {
   fallbackProviderId?: string;
   providers: ProviderProfile[];
   mode: SessionMode;
+  /** Independent control: reply via on-screen text vs spoken audio. */
+  replyMode: ReplyMode;
   actionSpeed: ActionSpeed;
   modelSpeed: ModelSpeed;
   theme: ThemeMode;
@@ -250,6 +262,7 @@ export interface SessionSnapshot {
   state: SessionState;
   mode: SessionMode;
   inputMode: 'voice' | 'text';
+  replyMode: ReplyMode;
   muted: boolean;
   speaking: boolean;
   activeProviderName: string;
@@ -264,6 +277,7 @@ export interface SessionSnapshot {
   skippedFrames?: number;
   overlayStyle: OverlayStyle;
   lastError?: string;
+  failedHotkeys?: string[];
   pendingConfirmation?: PendingConfirmation;
   statusLine: string;
   budgetWarning?: string;
@@ -299,6 +313,7 @@ export interface ConnectionTestResult {
   latencyMs: number;
   message: string;
   detectedModels?: string[];
+  modelFound?: boolean;
 }
 
 export interface CaptureFrame {
@@ -322,6 +337,7 @@ export interface SpaceDiveAPI {
   listDisplays(): Promise<DisplayInfo[]>;
   getPermissions(): Promise<PermissionStatus>;
   openPermissionSettings(target: 'screen' | 'accessibility' | 'mic'): Promise<void>;
+  openExternal(url: string): Promise<void>;
 
   // Session & steering
   startSession(): Promise<void>;
@@ -330,6 +346,7 @@ export interface SpaceDiveAPI {
   interrupt(reason?: string): Promise<void>;
   setMode(mode: SessionMode): Promise<void>;
   setInputMode(mode: 'voice' | 'text'): Promise<void>;
+  setReplyMode(mode: ReplyMode): Promise<void>;
   setMuted(muted: boolean): Promise<void>;
   setSpeeds(patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }): Promise<void>;
   resolveConfirmation(id: string, decision: ConfirmDecision): Promise<void>;
@@ -340,7 +357,7 @@ export interface SpaceDiveAPI {
   setOverlayInteractive(interactive: boolean): Promise<void>;
 
   // Audio bridge (for Realtime/Live WS providers)
-  sendAudioChunk(pcm16Base64: string): Promise<void>;
+  sendAudioChunk(pcm16Base64: string, sampleRate?: number): Promise<void>;
   commitAudio(): Promise<void>;
 
   // Memory
@@ -352,11 +369,13 @@ export interface SpaceDiveAPI {
   openSettings(): Promise<void>;
   hideHud(): Promise<void>;
   setHudExpanded(expanded: boolean): Promise<void>;
+  setHudHeight(heightPx: number): Promise<void>;
 
   // Event subscriptions
   onSnapshot(cb: (snapshot: SessionSnapshot) => void): () => void;
   onSettings(cb: (settings: SpaceDiveSettings) => void): () => void;
   onAudioOutput(cb: (pcm16Base64: string, sampleRate: number) => void): () => void;
   onSpeakText(cb: (text: string) => void): () => void;
+  onStopAudio(cb: () => void): () => void;
   onTriggerEscape(cb: () => void): () => void;
 }

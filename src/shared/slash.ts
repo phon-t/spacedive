@@ -6,17 +6,18 @@ export interface SlashCommandDef {
 }
 
 export const SLASH_COMMANDS: SlashCommandDef[] = [
-  { command: '/teach', usage: '/teach', description: 'Switch to Teach mode (annotations only, zero OS clicks)', category: 'mode' },
-  { command: '/act', usage: '/act', description: 'Switch to Act mode (full desktop control enabled)', category: 'mode' },
-  { command: '/clear', usage: '/clear', description: 'Clear all circles, arrows, pointers, spotlights & notes', category: 'overlay' },
-  { command: '/spotlight', usage: '/spotlight <target>', description: 'Dim screen & spotlight a specific UI control', category: 'overlay' },
-  { command: '/note', usage: '/note <amber|mint|sky|coral|slate|paper>', description: 'Change on-screen note color theme instantly', category: 'overlay' },
-  { command: '/speed', usage: '/speed <deliberate|balanced|fast>', description: 'Set cursor glide & typing action speed', category: 'speed' },
-  { command: '/model', usage: '/model <default|fastest>', description: 'Switch model thinking speed tier', category: 'speed' },
-  { command: '/remember', usage: '/remember <preference>', description: 'Save a durable preference into SpaceDive memory', category: 'session' },
-  { command: '/export', usage: '/export', description: 'Download Markdown session audit report (no media saved)', category: 'session' },
-  { command: '/settings', usage: '/settings', description: 'Open Providers, Safety, Workflows & Privacy Settings', category: 'session' },
-  { command: '/stop', usage: '/stop', description: 'Interrupt active task and clear queued actions', category: 'session' },
+  { command: '/teach', usage: '/teach', description: 'Draw & explain, zero clicks', category: 'mode' },
+  { command: '/act', usage: '/act', description: 'Full desktop control enabled', category: 'mode' },
+  { command: '/reply', usage: '/reply <text|voice>', description: 'Text or spoken replies', category: 'mode' },
+  { command: '/clear', usage: '/clear', description: 'Clear all overlay drawings', category: 'overlay' },
+  { command: '/spotlight', usage: '/spotlight <target>', description: 'Spotlight a UI control', category: 'overlay' },
+  { command: '/note', usage: '/note <amber|mint|sky|coral|slate|paper>', description: 'Set note color', category: 'overlay' },
+  { command: '/speed', usage: '/speed <deliberate|balanced|fast>', description: 'Set cursor glide pace', category: 'speed' },
+  { command: '/model', usage: '/model <default|fastest>', description: 'Switch reasoning speed tier', category: 'speed' },
+  { command: '/remember', usage: '/remember <preference>', description: 'Save a user preference', category: 'session' },
+  { command: '/export', usage: '/export', description: 'Export Markdown audit report', category: 'session' },
+  { command: '/settings', usage: '/settings', description: 'Open Providers & Settings', category: 'session' },
+  { command: '/stop', usage: '/stop', description: 'Interrupt active task', category: 'session' },
 ];
 
 export interface ParsedSlashCommand {

@@ -60,6 +60,20 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'middle_click',
+    description: 'Middle-click (e.g. open link in new tab) at normalized coordinates (0..1000).',
+    category: 'computer',
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' },
+        y: { type: 'number' },
+        label: { type: 'string' },
+      },
+      required: ['x', 'y'],
+    },
+  },
+  {
     name: 'move_mouse',
     description: 'Move the mouse cursor without clicking.',
     category: 'computer',
@@ -249,6 +263,31 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'draw_path',
+    description: 'Draw a freehand stroke on the overlay through normalized 0..1000 points.',
+    category: 'overlay',
+    parameters: {
+      type: 'object',
+      properties: {
+        points: {
+          type: 'array',
+          description: 'Array of {x, y} points (0..1000).',
+          items: {
+            type: 'object',
+            properties: {
+              x: { type: 'number' },
+              y: { type: 'number' },
+            },
+            required: ['x', 'y'],
+          },
+        },
+        label: { type: 'string' },
+        color: { type: 'string' },
+      },
+      required: ['points'],
+    },
+  },
+  {
     name: 'show_note',
     description: 'Display a floating text note on top of the screen.',
     category: 'overlay',
@@ -345,11 +384,16 @@ export function toAnthropicTools(tools: ToolSchema[]) {
 }
 
 export function toGeminiFunctionDeclarations(tools: ToolSchema[]) {
-  return tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    parameters: t.parameters,
-  }));
+  return tools.map((t) => {
+    const hasProps = Object.keys(t.parameters.properties).length > 0;
+    return hasProps
+      ? { name: t.name, description: t.description, parameters: t.parameters }
+      : { name: t.name, description: t.description };
+  });
+}
+
+function finiteNum(val: unknown, fallback = 0): number {
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
 }
 
 export function parseComputerAction(call: ToolCall): ComputerAction | null {
@@ -380,8 +424,8 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
         type: 'scroll',
         x: a.x !== undefined ? norm1000ToUnit(a.x) : 0.5,
         y: a.y !== undefined ? norm1000ToUnit(a.y) : 0.5,
-        dx: typeof a.dx === 'number' ? a.dx : 0,
-        dy: typeof a.dy === 'number' ? a.dy : 0,
+        dx: finiteNum(a.dx, 0),
+        dy: finiteNum(a.dy, 0),
       };
     case 'type_text':
       return {
@@ -403,10 +447,7 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
     case 'wait':
       return {
         type: 'wait',
-        durationMs: Math.min(
-          5000,
-          Math.max(50, typeof a.durationMs === 'number' ? a.durationMs : 400),
-        ),
+        durationMs: Math.min(5000, Math.max(50, finiteNum(a.durationMs, 400))),
       };
     default:
       return null;
@@ -441,7 +482,7 @@ export function parseOverlayAnnotation(
         kind: 'circle',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
-        radius: Math.max(0.015, Math.min(0.45, (typeof a.radius === 'number' ? a.radius : 42) / 1000)),
+        radius: Math.max(0.015, Math.min(0.45, finiteNum(a.radius, 42) / 1000)),
         label,
         color,
         strokeWidth: defaults.strokeWidth,
@@ -453,7 +494,7 @@ export function parseOverlayAnnotation(
         kind: 'spotlight',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
-        radius: Math.max(0.04, Math.min(0.35, (typeof a.radius === 'number' ? a.radius : 70) / 1000)),
+        radius: Math.max(0.04, Math.min(0.35, finiteNum(a.radius, 70) / 1000)),
         label,
         color,
         strokeWidth: defaults.strokeWidth,
@@ -485,6 +526,24 @@ export function parseOverlayAnnotation(
         strokeWidth: defaults.strokeWidth,
         createdAt: now,
       };
+    case 'draw_path': {
+      const rawPts = Array.isArray(a.points) ? a.points : [];
+      const points = rawPts
+        .filter((p): p is { x: unknown; y: unknown } => typeof p === 'object' && p !== null)
+        .map((p) => ({ x: norm1000ToUnit(p.x), y: norm1000ToUnit(p.y) }));
+      if (points.length < 2) return null;
+      return {
+        id,
+        kind: 'path',
+        x: points[0].x,
+        y: points[0].y,
+        points,
+        label,
+        color,
+        strokeWidth: defaults.strokeWidth,
+        createdAt: now,
+      };
+    }
     case 'show_note':
       return {
         id,
@@ -512,12 +571,14 @@ export function summarizeToolCall(call: ToolCall): string {
       return `Double-click${label} at (${Math.round(clampCoord1000(a.x))}, ${Math.round(clampCoord1000(a.y))})`;
     case 'right_click':
       return `Right-click${label} at (${Math.round(clampCoord1000(a.x))}, ${Math.round(clampCoord1000(a.y))})`;
+    case 'middle_click':
+      return `Middle-click${label} at (${Math.round(clampCoord1000(a.x))}, ${Math.round(clampCoord1000(a.y))})`;
     case 'move_mouse':
       return `Move pointer${label}`;
     case 'drag':
       return `Drag${label} to (${Math.round(clampCoord1000(a.endX))}, ${Math.round(clampCoord1000(a.endY))})`;
     case 'scroll':
-      return `Scroll ${Number(a.dy ?? 0) >= 0 ? 'down' : 'up'}`;
+      return `Scroll ${finiteNum(a.dy, 0) >= 0 ? 'down' : 'up'}`;
     case 'type_text': {
       const txt = String(a.text ?? '');
       const preview = txt.length > 48 ? `${txt.slice(0, 48)}…` : txt;
@@ -528,7 +589,7 @@ export function summarizeToolCall(call: ToolCall): string {
     case 'hotkey':
       return `Shortcut ${Array.isArray(a.keys) ? a.keys.join('+') : ''}`;
     case 'wait':
-      return `Wait ${Number(a.durationMs ?? 0)}ms`;
+      return `Wait ${finiteNum(a.durationMs, 0)}ms`;
     case 'show_pointer':
       return `Point at${label || ' screen location'}`;
     case 'draw_circle':
@@ -539,6 +600,8 @@ export function summarizeToolCall(call: ToolCall): string {
       return `Highlight box${label}`;
     case 'draw_arrow':
       return `Arrow${label}`;
+    case 'draw_path':
+      return `Draw stroke${label}`;
     case 'show_note':
       return `Note: ${String(a.text ?? '').slice(0, 48)}`;
     case 'clear_annotations':

@@ -1,9 +1,10 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
 import type {
   ActionSpeed,
   ConfirmDecision,
   ModelSpeed,
   ProviderProfile,
+  ReplyMode,
   SessionMode,
   SessionSnapshot,
   SpaceDiveSettings,
@@ -15,7 +16,13 @@ import { DoubleEscapeDetector, HotkeyManager } from './hotkeys';
 import { ActionExecutor } from './input/executor';
 import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
-import { createHudWindow, createOverlayWindow, createSettingsWindow, resizeHudWindow } from './windows';
+import {
+  createHudWindow,
+  createOverlayWindow,
+  createSettingsWindow,
+  resizeHudHeight,
+  syncOverlayBounds,
+} from './windows';
 
 let hudWin: BrowserWindow | null = null;
 let overlayWin: BrowserWindow | null = null;
@@ -33,10 +40,15 @@ function broadcast(channel: string, ...args: unknown[]): void {
   }
 }
 
+function resetOverlayClickThrough(): void {
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    overlayWin.setIgnoreMouseEvents(true, { forward: true });
+  }
+}
+
 function createTrayIcon(): Electron.NativeImage {
-  // Minimal 16x16 PNG data URI icon (crisp circle aperture mark)
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <circle cx="16" cy="16" r="13" fill="#0f172a" stroke="#38bdf8" stroke-width="3"/>
+    <circle cx="16" cy="16" r="13" fill="#0d1016" stroke="#38bdf8" stroke-width="3"/>
     <circle cx="16" cy="16" r="4.5" fill="#38bdf8"/>
   </svg>`;
   const img = nativeImage.createFromDataURL(
@@ -64,17 +76,20 @@ if (!singleLock) {
         return next;
       },
       getMemory: () => store.getMemory(),
+      addMemory: (text) => store.addMemory(text),
       captureFrame: (displayId, modelSpeed) => captureScreenFrame({ displayId, modelSpeed }),
       resolveDisplay,
       executor,
       onSnapshot: (snap: SessionSnapshot) => broadcast('sd:snapshot', snap),
       onAudioOutput: (pcm, rate) => broadcast('sd:audio-output', pcm, rate),
       onSpeakText: (text) => broadcast('sd:speak-text', text),
+      onStopAudio: () => broadcast('sd:stop-audio'),
+      onOverlayResetInteractive: resetOverlayClickThrough,
     });
 
     const registerHotkeys = () => {
       const s = store.getSettings();
-      hotkeys.register(s.hotkeys, {
+      const { failed } = hotkeys.register(s.hotkeys, {
         onToggleSession: () => {
           if (!hudWin || hudWin.isDestroyed()) return;
           if (!hudWin.isVisible()) {
@@ -83,7 +98,7 @@ if (!singleLock) {
             void loop.startSession();
           } else {
             const snap = loop.getSnapshot();
-            if (snap.state === 'acting' || snap.state === 'thinking') {
+            if (snap.state === 'acting' || snap.state === 'thinking' || snap.state === 'awaiting_confirm') {
               loop.interrupt('Stopped by hotkey');
             } else {
               hudWin.focus();
@@ -100,15 +115,25 @@ if (!singleLock) {
         },
         onClearOverlay: () => loop.clearAnnotations(),
       });
+      loop.setFailedHotkeys(failed);
     };
 
     const s = store.getSettings();
+    overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture, s.preferredDisplayId);
     hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture);
-    overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture);
 
-    // Double-Escape detection in the HUD window
+    // Keep overlay synced to display geometry changes & hotplugging.
+    const resyncOverlay = () => {
+      syncOverlayBounds(overlayWin, store.getSettings().preferredDisplayId);
+      executor.resetCursorBaseline();
+    };
+    screen.on('display-metrics-changed', resyncOverlay);
+    screen.on('display-added', resyncOverlay);
+    screen.on('display-removed', resyncOverlay);
+
+    // Ignore key auto-repeat so holding Escape never false-triggers Esc x2.
     hudWin.webContents.on('before-input-event', (_event, input) => {
-      if (input.type === 'keyDown' && input.key === 'Escape') {
+      if (input.type === 'keyDown' && input.key === 'Escape' && !input.isAutoRepeat) {
         if (doubleEsc.recordPress()) {
           loop.interrupt('Stopped (Esc × 2)');
           broadcast('sd:trigger-escape');
@@ -127,18 +152,11 @@ if (!singleLock) {
       });
     };
 
-    // System tray
     tray = new Tray(createTrayIcon());
     tray.setToolTip('SpaceDive — Open Computer-Use Agent');
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        {
-          label: 'Show SpaceDive',
-          click: () => {
-            hudWin?.show();
-            hudWin?.focus();
-          },
-        },
+        { label: 'Show SpaceDive', click: () => { hudWin?.show(); hudWin?.focus(); } },
         { label: 'Clear Overlay', click: () => loop.clearAnnotations() },
         { label: 'Stop Active Task', click: () => loop.interrupt('Stopped from tray') },
         { type: 'separator' },
@@ -155,14 +173,22 @@ if (!singleLock) {
 
     registerHotkeys();
 
-    // IPC handlers
     ipcMain.handle('sd:get-snapshot', () => loop.getSnapshot());
     ipcMain.handle('sd:get-settings', () => store.getSettings());
     ipcMain.handle('sd:update-settings', (_e, patch: Partial<SpaceDiveSettings>) => {
       const prev = store.getSettings();
       const next = store.updateSettings(patch);
-      if (patch.hotkeys && JSON.stringify(prev.hotkeys) !== JSON.stringify(next.hotkeys)) {
+      if (patch.hotkeys && (
+        prev.hotkeys.toggleSession !== next.hotkeys.toggleSession ||
+        prev.hotkeys.switchInputMode !== next.hotkeys.switchInputMode ||
+        prev.hotkeys.toggleMute !== next.hotkeys.toggleMute ||
+        prev.hotkeys.clearOverlay !== next.hotkeys.clearOverlay
+      )) {
         registerHotkeys();
+      }
+      if (patch.preferredDisplayId !== undefined && patch.preferredDisplayId !== prev.preferredDisplayId) {
+        syncOverlayBounds(overlayWin, next.preferredDisplayId);
+        executor.resetCursorBaseline();
       }
       if (patch.privacy?.excludeOverlayFromCapture !== undefined) {
         hudWin?.setContentProtection(next.privacy.excludeOverlayFromCapture);
@@ -184,6 +210,10 @@ if (!singleLock) {
     ipcMain.handle('sd:open-permission-settings', (_e, target: 'screen' | 'accessibility' | 'mic') =>
       openSystemPermissionSettings(target),
     );
+    ipcMain.handle('sd:open-external', (_e, url: string) => {
+      if (/^https:\/\//i.test(url)) return shell.openExternal(url);
+      return undefined;
+    });
 
     ipcMain.handle('sd:start-session', () => loop.startSession());
     ipcMain.handle('sd:stop-session', (_e, reason?: string) => loop.stopSession(reason));
@@ -193,6 +223,7 @@ if (!singleLock) {
     ipcMain.handle('sd:interrupt', (_e, reason?: string) => loop.interrupt(reason));
     ipcMain.handle('sd:set-mode', (_e, mode: SessionMode) => loop.setMode(mode));
     ipcMain.handle('sd:set-input-mode', (_e, mode: 'voice' | 'text') => loop.setInputMode(mode));
+    ipcMain.handle('sd:set-reply-mode', (_e, mode: ReplyMode) => loop.setReplyMode(mode));
     ipcMain.handle('sd:set-muted', (_e, muted: boolean) => loop.setMuted(muted));
     ipcMain.handle('sd:set-speeds', (_e, patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }) =>
       loop.setSpeeds(patch),
@@ -229,7 +260,10 @@ if (!singleLock) {
     ipcMain.handle('sd:open-settings', openSettings);
     ipcMain.handle('sd:hide-hud', () => hudWin?.hide());
     ipcMain.handle('sd:set-hud-expanded', (_e, expanded: boolean) => {
-      if (hudWin) resizeHudWindow(hudWin, expanded);
+      if (hudWin) resizeHudHeight(hudWin, expanded ? 480 : 74);
+    });
+    ipcMain.handle('sd:set-hud-height', (_e, heightPx: number) => {
+      if (hudWin) resizeHudHeight(hudWin, heightPx);
     });
 
     app.on('will-quit', () => {

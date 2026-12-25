@@ -1,16 +1,52 @@
 import { MODEL_SPEED_PROFILES } from '../../shared/defaults';
 import { toAnthropicTools } from '../../shared/tools';
 import type { ConnectionTestResult, ProviderProfile, ToolCall } from '../../shared/types';
-import { joinUrl, pickModel, type AgentTurnRequest, type AgentTurnResponse, type TurnModelAdapter } from './base';
+import {
+  combineAbortWithTimeout,
+  extractErrorMessage,
+  joinUrl,
+  parseJsonSafe,
+  pickModel,
+  type AgentTurnRequest,
+  type AgentTurnResponse,
+  type TurnModelAdapter,
+} from './base';
+
+function buildAnthropicHeaders(profile: ProviderProfile): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'anthropic-version': '2023-06-01',
+    ...(profile.headers ?? {}),
+  };
+  const key = profile.apiKey?.trim();
+  if (key && !Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
+    headers['x-api-key'] = key;
+  }
+  return headers;
+}
 
 export class AnthropicAdapter implements TurnModelAdapter {
   constructor(readonly profile: ProviderProfile) {}
 
   async runTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
+    const key = this.profile.apiKey?.trim();
+    if (!key) {
+      throw new Error(`Missing API key for "${this.profile.name}". Add it in Settings → Providers & APIs.`);
+    }
     const model = pickModel(this.profile, req.modelSpeed);
     const speedProfile = MODEL_SPEED_PROFILES[req.modelSpeed];
 
-    const messages: Array<Record<string, unknown>> = [];
+    const messages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> = [];
+
+    const pushMerged = (role: 'user' | 'assistant', blocks: Array<Record<string, unknown>>, toolResultsFirst = false) => {
+      if (blocks.length === 0) return;
+      const last = messages[messages.length - 1];
+      if (last && last.role === role) {
+        last.content = toolResultsFirst ? [...blocks, ...last.content] : [...last.content, ...blocks];
+      } else {
+        messages.push({ role, content: blocks });
+      }
+    };
 
     for (const msg of req.messages) {
       if (msg.role === 'user') {
@@ -25,23 +61,36 @@ export class AnthropicAdapter implements TurnModelAdapter {
             },
           });
         }
-        if (msg.text) blocks.push({ type: 'text', text: msg.text });
-        messages.push({ role: 'user', content: blocks.length ? blocks : [{ type: 'text', text: 'Continue.' }] });
+        if (msg.text?.trim()) blocks.push({ type: 'text', text: msg.text });
+        pushMerged('user', blocks.length ? blocks : [{ type: 'text', text: 'Continue.' }]);
       } else if (msg.role === 'assistant') {
-        const blocks: Array<Record<string, unknown>> = [];
-        if (msg.text) blocks.push({ type: 'text', text: msg.text });
-        for (const tc of msg.toolCalls ?? []) {
-          blocks.push({
-            type: 'tool_use',
-            id: tc.id,
-            name: tc.name,
-            input: tc.args,
-          });
+        let blocks: Array<Record<string, unknown>> = [];
+        if (
+          msg.rawProviderKind === 'anthropic' &&
+          Array.isArray(msg.rawAssistant) &&
+          msg.rawAssistant.length > 0
+        ) {
+          // Replay verbatim thinking/redacted_thinking + tool_use blocks when continuing same family.
+          blocks = (msg.rawAssistant as Array<Record<string, unknown>>).filter(
+            (b) => b && typeof b === 'object' && 'type' in b,
+          );
+        } else {
+          if (msg.text?.trim()) blocks.push({ type: 'text', text: msg.text });
+          for (const tc of msg.toolCalls ?? []) {
+            blocks.push({
+              type: 'tool_use',
+              id: tc.id,
+              name: tc.name,
+              input: tc.args,
+            });
+          }
         }
-        messages.push({ role: 'assistant', content: blocks });
-      } else if (msg.role === 'tool' && msg.toolResults) {
+        pushMerged('assistant', blocks);
+      } else if (msg.role === 'tool' && msg.toolResults && msg.toolResults.length > 0) {
         const blocks: Array<Record<string, unknown>> = msg.toolResults.map((tr) => {
-          const inner: Array<Record<string, unknown>> = [{ type: 'text', text: tr.output }];
+          const inner: Array<Record<string, unknown>> = [
+            { type: 'text', text: tr.output?.trim() || (tr.ok ? 'OK' : 'Error') },
+          ];
           if (tr.imageBase64 && this.profile.supportsVision) {
             inner.push({
               type: 'image',
@@ -59,86 +108,99 @@ export class AnthropicAdapter implements TurnModelAdapter {
             is_error: !tr.ok,
           };
         });
-        messages.push({ role: 'user', content: blocks });
+        pushMerged('user', blocks, true);
       }
+    }
+
+    const body: Record<string, unknown> = {
+      model,
+      system: req.systemPrompt,
+      max_tokens: Math.max(1024, speedProfile.maxTokens),
+      messages,
+    };
+    if (req.tools.length > 0) {
+      body.tools = toAnthropicTools(req.tools);
     }
 
     const url = joinUrl(this.profile.baseUrl, '/messages');
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': this.profile.apiKey.trim(),
-        'anthropic-version': '2023-06-01',
-        ...(this.profile.headers ?? {}),
-      },
-      body: JSON.stringify({
-        model,
-        system: req.systemPrompt,
-        max_tokens: speedProfile.maxTokens,
-        tools: toAnthropicTools(req.tools),
-        messages,
-      }),
-      signal: req.signal,
-    });
+    const timeout = combineAbortWithTimeout(req.signal, 60000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: buildAnthropicHeaders(this.profile),
+        body: JSON.stringify(body),
+        signal: timeout.signal,
+      });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Anthropic HTTP ${res.status}: ${errText.slice(0, 320)}`);
-    }
-
-    const data = (await res.json()) as {
-      content?: Array<{
-        type: 'text' | 'tool_use';
-        text?: string;
-        id?: string;
-        name?: string;
-        input?: Record<string, unknown>;
-      }>;
-    };
-
-    const textParts: string[] = [];
-    const toolCalls: ToolCall[] = [];
-    for (const block of data.content ?? []) {
-      if (block.type === 'text' && block.text) textParts.push(block.text);
-      else if (block.type === 'tool_use' && block.name) {
-        toolCalls.push({
-          id: block.id || `tc_${Date.now()}_${toolCalls.length}`,
-          name: block.name,
-          args: block.input ?? {},
-        });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(extractErrorMessage(errText, res.status, res.statusText));
       }
-    }
 
-    return { text: textParts.join('\n').trim(), toolCalls, rawAssistant: data.content };
+      const data = await parseJsonSafe<{
+        stop_reason?: string;
+        content?: Array<{
+          type: 'text' | 'tool_use' | 'thinking' | 'redacted_thinking';
+          text?: string;
+          id?: string;
+          name?: string;
+          input?: Record<string, unknown>;
+        }>;
+      }>(res);
+
+      const textParts: string[] = [];
+      const toolCalls: ToolCall[] = [];
+      for (const block of data.content ?? []) {
+        if (block.type === 'text' && block.text) textParts.push(block.text);
+        else if (block.type === 'tool_use' && block.name) {
+          toolCalls.push({
+            id: block.id || `tc_${Date.now()}_${toolCalls.length}`,
+            name: block.name,
+            args: block.input && typeof block.input === 'object' ? block.input : {},
+          });
+        }
+      }
+
+      let text = textParts.join('\n').trim();
+      if (!text && toolCalls.length === 0 && data.stop_reason === 'max_tokens') {
+        text = 'Response hit token limit before finishing. Try again or use Default speed.';
+      }
+
+      return { text, toolCalls, rawAssistant: data.content };
+    } finally {
+      timeout.cleanup();
+    }
   }
 }
 
 export async function testAnthropic(profile: ProviderProfile): Promise<ConnectionTestResult> {
   const start = Date.now();
-  if (!profile.apiKey.trim()) {
+  if (!profile.apiKey?.trim()) {
     return { ok: false, latencyMs: 0, message: 'Enter an Anthropic API key first.' };
   }
   try {
-    const res = await fetch(joinUrl(profile.baseUrl, '/models'), {
-      headers: {
-        'x-api-key': profile.apiKey.trim(),
-        'anthropic-version': '2023-06-01',
-      },
-      signal: AbortSignal.timeout(8000),
+    const res = await fetch(`${joinUrl(profile.baseUrl, '/models')}?limit=100`, {
+      headers: buildAnthropicHeaders(profile),
+      signal: AbortSignal.timeout(10000),
     });
     const latencyMs = Date.now() - start;
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      return { ok: false, latencyMs, message: `HTTP ${res.status}: ${txt.slice(0, 180)}` };
+      return { ok: false, latencyMs, message: extractErrorMessage(txt, res.status, res.statusText) };
     }
-    const json = (await res.json()) as { data?: Array<{ id?: string }> };
+    const json = await parseJsonSafe<{ data?: Array<{ id?: string }> }>(res);
     const detectedModels = (json.data ?? []).map((m) => m.id).filter((id): id is string => Boolean(id));
+    const targetModel = profile.model.trim();
+    const modelFound = !targetModel ? undefined : detectedModels.includes(targetModel);
     return {
       ok: true,
       latencyMs,
-      message: `Connected to Anthropic (${detectedModels.length} models).`,
+      message:
+        modelFound === false
+          ? `Connected (${detectedModels.length} models), but "${targetModel}" was not found — pick one below.`
+          : `Connected to Anthropic (${detectedModels.length} models).`,
       detectedModels,
+      modelFound,
     };
   } catch (err) {
     return {

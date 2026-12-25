@@ -1,6 +1,6 @@
 import type { ActionCursorState, OverlayAnnotation } from '@shared/types';
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface OverlayLayerProps {
   annotations: OverlayAnnotation[];
@@ -15,26 +15,43 @@ export function OverlayLayer({
   onDismiss,
   onHoverInteractive,
 }: OverlayLayerProps) {
+  const hoveredSetRef = useRef<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
+  // Sync interactive click-through whenever hovered annotation disappears or is cleared.
+  useEffect(() => {
+    const liveIds = new Set(annotations.map((a) => a.id));
+    for (const id of Array.from(hoveredSetRef.current)) {
+      if (!liveIds.has(id)) hoveredSetRef.current.delete(id);
+    }
+    if (hoveredSetRef.current.size === 0) {
+      setHoveredId(null);
+      onHoverInteractive?.(false);
+    }
+  }, [annotations, onHoverInteractive]);
+
   const handleEnter = (id: string) => {
+    hoveredSetRef.current.add(id);
     setHoveredId(id);
     onHoverInteractive?.(true);
   };
-  const handleLeave = () => {
-    setHoveredId(null);
-    onHoverInteractive?.(false);
+
+  const handleLeave = (id: string) => {
+    hoveredSetRef.current.delete(id);
+    if (hoveredSetRef.current.size === 0) {
+      setHoveredId(null);
+      onHoverInteractive?.(false);
+    }
   };
 
   return (
-    <div className="sd-overlay-root" aria-live="polite">
-      {/* Vector drawing layer (circles, rects, arrows, freehand paths) */}
+    <div className="sd-overlay-root">
       <svg className="sd-overlay-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none">
         <defs>
           <marker
             id="sd-arrow-head"
-            markerWidth="10"
-            markerHeight="10"
+            markerWidth="9"
+            markerHeight="9"
             refX="7"
             refY="3.5"
             orient="auto"
@@ -61,7 +78,7 @@ export function OverlayLayer({
                 y={y}
                 width={w}
                 height={h}
-                rx="8"
+                rx="4"
                 fill={stroke}
                 fillOpacity="0.08"
                 stroke={stroke}
@@ -111,11 +128,11 @@ export function OverlayLayer({
         })}
       </svg>
 
-      {/* Aspect-locked circles + interactive HTML notes, pointers, and dismiss handles */}
       {annotations.map((ann) => {
         const isHovered = hoveredId === ann.id;
-        const left = `${Math.min(92, Math.max(2, ann.x * 100))}%`;
-        const top = `${Math.min(90, Math.max(4, ann.y * 100))}%`;
+        // Exact unclamped coordinates so pointers, circles, and spotlights match UI targets precisely.
+        const left = `${Math.max(0, Math.min(100, ann.x * 100))}%`;
+        const top = `${Math.max(0, Math.min(100, ann.y * 100))}%`;
 
         if (ann.kind === 'spotlight') {
           const diamVmin = Math.max(10, Math.min(54, (ann.radius ?? 0.075) * 200));
@@ -131,27 +148,38 @@ export function OverlayLayer({
                 height: `${diamVmin}vmin`,
                 borderColor: stroke,
               }}
-              onMouseEnter={() => handleEnter(ann.id)}
-              onMouseLeave={handleLeave}
             >
               <span className="sd-spotlight-ring" style={{ borderColor: stroke }} />
               {ann.label && (
-                <span className="sd-circle-tag" style={{ borderColor: stroke }}>
+                <span
+                  className="sd-circle-tag"
+                  style={{ borderColor: stroke }}
+                  onMouseEnter={() => handleEnter(ann.id)}
+                  onMouseLeave={() => handleLeave(ann.id)}
+                >
                   {ann.label}
+                  <button
+                    type="button"
+                    className="sd-inline-x"
+                    onClick={() => onDismiss(ann.id)}
+                    aria-label={`Dismiss spotlight ${ann.label}`}
+                  >
+                    <X size={10} strokeWidth={2.5} />
+                  </button>
                 </span>
               )}
-              <button
-                type="button"
-                className="sd-dismiss-btn always-subtle"
-                onClick={() => {
-                  onDismiss(ann.id);
-                  onHoverInteractive?.(false);
-                }}
-                aria-label={`Dismiss spotlight ${ann.label || ''}`}
-                title="Dismiss spotlight"
-              >
-                <X size={11} strokeWidth={2.5} />
-              </button>
+              {!ann.label && (
+                <button
+                  type="button"
+                  className="sd-dismiss-btn always-subtle"
+                  onMouseEnter={() => handleEnter(ann.id)}
+                  onMouseLeave={() => handleLeave(ann.id)}
+                  onClick={() => onDismiss(ann.id)}
+                  aria-label="Dismiss spotlight"
+                >
+                  <X size={11} strokeWidth={2.5} />
+                </button>
+              )}
             </div>
           );
         }
@@ -172,31 +200,31 @@ export function OverlayLayer({
                 borderWidth: `${ann.strokeWidth || 3}px`,
                 backgroundColor: `${stroke}16`,
               }}
-              onMouseEnter={() => handleEnter(ann.id)}
-              onMouseLeave={handleLeave}
             >
-              <button
-                type="button"
-                className={`sd-dismiss-btn always-subtle ${isHovered ? 'visible' : ''}`}
-                onClick={() => {
-                  onDismiss(ann.id);
-                  onHoverInteractive?.(false);
-                }}
-                aria-label={`Remove ${ann.label || 'circle'}`}
-                title="Remove drawing"
+              <span
+                className="sd-circle-tag"
+                style={{ borderColor: stroke }}
+                onMouseEnter={() => handleEnter(ann.id)}
+                onMouseLeave={() => handleLeave(ann.id)}
               >
-                <X size={11} strokeWidth={2.5} />
-              </button>
-              {ann.label && (
-                <span className="sd-circle-tag" style={{ borderColor: stroke }}>
-                  {ann.label}
-                </span>
-              )}
+                {ann.label || 'Highlight'}
+                <button
+                  type="button"
+                  className="sd-inline-x"
+                  onClick={() => onDismiss(ann.id)}
+                  aria-label={`Remove ${ann.label || 'circle'}`}
+                >
+                  <X size={10} strokeWidth={2.5} />
+                </button>
+              </span>
             </div>
           );
         }
 
         if (ann.kind === 'note') {
+          // Flip note anchor left/up when placed near right or bottom viewport edge so it never clips.
+          const tx = ann.x > 0.72 ? '-100%' : '0%';
+          const ty = ann.y > 0.78 ? '-100%' : '0%';
           return (
             <div
               key={ann.id}
@@ -204,20 +232,18 @@ export function OverlayLayer({
               style={{
                 left,
                 top,
-                background: ann.background || '#131820',
+                transform: `translate(${tx}, ${ty})`,
+                background: ann.background || '#11161f',
                 color: ann.textColor || '#f3f6fb',
                 borderColor: ann.color || '#38bdf8',
               }}
               onMouseEnter={() => handleEnter(ann.id)}
-              onMouseLeave={handleLeave}
+              onMouseLeave={() => handleLeave(ann.id)}
             >
               <button
                 type="button"
                 className={`sd-dismiss-btn ${isHovered ? 'visible' : ''}`}
-                onClick={() => {
-                  onDismiss(ann.id);
-                  onHoverInteractive?.(false);
-                }}
+                onClick={() => onDismiss(ann.id)}
                 aria-label="Dismiss note"
                 title="Dismiss note"
               >
@@ -235,7 +261,7 @@ export function OverlayLayer({
               className="sd-pointer-beacon sd-ann-enter"
               style={{ left, top, color: ann.color || '#38bdf8' }}
               onMouseEnter={() => handleEnter(ann.id)}
-              onMouseLeave={handleLeave}
+              onMouseLeave={() => handleLeave(ann.id)}
             >
               <span className="sd-pointer-ring" />
               <span className="sd-pointer-dot" />
@@ -243,10 +269,7 @@ export function OverlayLayer({
               <button
                 type="button"
                 className={`sd-dismiss-btn ${isHovered ? 'visible' : ''}`}
-                onClick={() => {
-                  onDismiss(ann.id);
-                  onHoverInteractive?.(false);
-                }}
+                onClick={() => onDismiss(ann.id)}
                 aria-label="Dismiss pointer"
               >
                 <X size={11} strokeWidth={2.5} />
@@ -255,51 +278,34 @@ export function OverlayLayer({
           );
         }
 
-        // Rect/arrow label badge with hover X dismiss in upper-left
-        if (ann.label || ann.kind === 'rect') {
-          return (
-            <div
-              key={`${ann.id}_lbl`}
-              className="sd-shape-anchor"
-              style={{ left, top }}
-              onMouseEnter={() => handleEnter(ann.id)}
-              onMouseLeave={handleLeave}
-            >
+        // Rect, arrow, and freehand path all receive a clean dismiss tag so none get stranded.
+        return (
+          <div
+            key={`${ann.id}_lbl`}
+            className="sd-shape-anchor"
+            style={{ left, top }}
+            onMouseEnter={() => handleEnter(ann.id)}
+            onMouseLeave={() => handleLeave(ann.id)}
+          >
+            <span className="sd-circle-tag static" style={{ borderColor: ann.color || '#38bdf8' }}>
+              {ann.label || ann.kind}
               <button
                 type="button"
-                className={`sd-dismiss-btn always-subtle ${isHovered ? 'visible' : ''}`}
-                onClick={() => {
-                  onDismiss(ann.id);
-                  onHoverInteractive?.(false);
-                }}
+                className="sd-inline-x"
+                onClick={() => onDismiss(ann.id)}
                 aria-label={`Remove ${ann.label || ann.kind}`}
-                title="Remove drawing"
               >
-                <X size={11} strokeWidth={2.5} />
+                <X size={10} strokeWidth={2.5} />
               </button>
-              {ann.label && (
-                <span
-                  className="sd-shape-tag"
-                  style={{ borderColor: ann.color || '#38bdf8' }}
-                >
-                  {ann.label}
-                </span>
-              )}
-            </div>
-          );
-        }
-
-        return null;
+            </span>
+          </div>
+        );
       })}
 
-      {/* Animated AI Action Cursor */}
       {cursor.visible && (
         <div
           className={`sd-ai-cursor ${cursor.clicking ? 'clicking' : ''} ${cursor.mode === 'teach' ? 'teach' : ''}`}
-          style={{
-            left: `${cursor.x * 100}%`,
-            top: `${cursor.y * 100}%`,
-          }}
+          style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
         >
           <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
             <path
@@ -310,7 +316,12 @@ export function OverlayLayer({
               strokeLinejoin="round"
             />
           </svg>
-          {cursor.clicking && <span className="sd-click-ripple" />}
+          {cursor.clicking && (
+            <span
+              className="sd-click-ripple"
+              style={{ borderColor: cursor.mode === 'teach' ? '#f59e0b' : '#38bdf8' }}
+            />
+          )}
           {cursor.label && <span className="sd-cursor-pill">{cursor.label}</span>}
         </div>
       )}

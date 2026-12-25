@@ -4,6 +4,7 @@ interface RiskRule {
   category: RiskCategory;
   reason: string;
   patterns: RegExp[];
+  clickOnlyPatterns?: RegExp[];
   hotkeySets?: string[][];
 }
 
@@ -12,72 +13,76 @@ const BUILTIN_RISK_RULES: RiskRule[] = [
     category: 'destructive_file',
     reason: 'This action appears to permanently delete or overwrite files.',
     patterns: [
-      /\b(rm\s+-rf|del\s+\/f|rmdir\s+\/s|remove-item|shred|format\s+[a-z]:)\b/i,
+      /\b(rm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f)|del\s+\/f|rmdir\s+\/s|remove-item|shred|format\s+[a-z]:|mkfs\.|dd\s+if=)\b/i,
       /\b(delete\s+permanently|empty\s+trash|empty\s+recycle|erase\s+disk|drop\s+table|truncate\s+table)\b/i,
-      /\bdelete\b/i,
     ],
+    clickOnlyPatterns: [/\b(delete|trash|erase|remove\s+forever|discard)\b/i],
     hotkeySets: [
       ['shift', 'delete'],
       ['cmd', 'shift', 'backspace'],
-      ['command', 'shift', 'backspace'],
-      ['meta', 'shift', 'backspace'],
+      ['cmd', 'backspace'],
     ],
   },
   {
     category: 'send_message',
     reason: 'This action looks like sending an email, message, or reply externally.',
     patterns: [
-      /\b(send\s+(email|message|mail|reply|dm|slack)|post\s+comment|submit\s+message)\b/i,
-      /^(send|reply all|post)$/i,
+      /\b(send\s+(email|message|mail|reply|dm|slack|now)|post\s+comment|submit\s+message|click\s+send)\b/i,
     ],
+    clickOnlyPatterns: [/\b(send|send\s+button|reply\s+all|post\s+now)\b/i],
     hotkeySets: [
-      ['cmd', 'return'],
-      ['command', 'enter'],
+      ['cmd', 'enter'],
       ['ctrl', 'enter'],
-      ['control', 'return'],
     ],
   },
   {
     category: 'financial',
     reason: 'This action appears to confirm a payment, purchase, or money transfer.',
     patterns: [
-      /\b(buy\s+now|place\s+order|complete\s+purchase|pay\s+now|confirm\s+payment|wire\s+transfer|checkout|subscribe)\b/i,
+      /\b(buy\s+now|place\s+order|complete\s+purchase|pay\s+now|confirm\s+payment|wire\s+transfer|transfer\s+funds|authorize\s+payment|upgrade\s+plan|complete\s+checkout)\b/i,
     ],
+    clickOnlyPatterns: [/\b(pay|purchase|checkout|subscribe)\b/i],
   },
   {
     category: 'publish_export',
-    reason: 'This action publishes, deploys, or exports content.',
+    reason: 'This action publishes, deploys, pushes, or exports content.',
     patterns: [
-      /\b(publish|deploy\s+to\s+prod|git\s+push\s+--force|push\s+to\s+main|release|export\s+(video|final|file|image|timeline|project|png|raw)|render\s+final)\b/i,
+      /\b(deploy\s+to\s+prod|git\s+push(\s+--force|\s+-f|\s+origin\s+main|\s+origin\s+master)?|publish\s+now|export\s+(video|final|file|image|timeline|project|png|tiff|webp|raw|pdf)|render\s+final)\b/i,
     ],
+    clickOnlyPatterns: [/\b(publish|deploy|release|export)\b/i],
   },
   {
     category: 'system_command',
-    reason: 'This action runs a privileged or potentially destructive shell command.',
+    reason: 'This action runs a privileged or potentially destructive system command.',
     patterns: [
-      /\b(sudo\s+|chmod\s+-r|chown\s+-r|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|killall|shutdown|reboot|reg\s+delete)\b/i,
+      /\b(sudo\s+|pkexec\s+|doas\s+|chmod\s+-r|chown\s+-r|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|powershell(\.exe)?\s+.*-enc|killall|shutdown|reboot|reg\s+delete)\b/i,
     ],
+    hotkeySets: [['alt', 'f4'], ['cmd', 'q']],
   },
   {
     category: 'credential_sensitive',
-    reason: 'This action touches passwords, API keys, or security settings.',
+    reason: 'This action touches passwords, API keys, OTPs, or security settings.',
     patterns: [
-      /\b(password|passphrase|api[_\s-]?key|secret[_\s-]?key|two-factor|2fa|disable\s+firewall|revoke\s+token)\b/i,
+      /\b(password|passphrase|api[_\s-]?key|secret[_\s-]?key|private\s+key|two-factor|2fa|otp|credit\s+card|disable\s+firewall|revoke\s+token)\b/i,
     ],
   },
 ];
 
 function normalizeKey(k: string): string {
   const lower = k.trim().toLowerCase();
-  if (lower === 'command' || lower === 'super') return 'cmd';
+  if (lower === 'command' || lower === 'super' || lower === 'meta' || lower === 'win' || lower === 'windows') {
+    return 'cmd';
+  }
   if (lower === 'control') return 'ctrl';
+  if (lower === 'option') return 'alt';
   if (lower === 'return') return 'enter';
+  if (lower === 'del') return 'delete';
   return lower;
 }
 
-function hotkeyMatches(actual: string[], pattern: string[]): boolean {
+function hotkeyContainsAll(actual: string[], pattern: string[]): boolean {
   const aSet = new Set(actual.map(normalizeKey));
-  return pattern.every((k) => aSet.has(normalizeKey(k))) && aSet.size === pattern.length;
+  return pattern.every((k) => aSet.has(normalizeKey(k)));
 }
 
 /**
@@ -104,6 +109,7 @@ export function assessToolCallRisk(
     'spotlight',
     'draw_rect',
     'draw_arrow',
+    'draw_path',
     'show_note',
     'set_note_style',
     'clear_annotations',
@@ -113,12 +119,30 @@ export function assessToolCallRisk(
     return { requiresConfirm: false, level: 'low' };
   }
 
+  const isClick =
+    call.name === 'click' ||
+    call.name === 'double_click' ||
+    call.name === 'right_click' ||
+    call.name === 'middle_click';
+
   const textParts: string[] = [];
   if (typeof call.args.label === 'string') textParts.push(call.args.label);
   if (typeof call.args.text === 'string') textParts.push(call.args.text);
   const combined = textParts.join(' ').trim();
 
-  // Check user-supplied custom confirmation keywords first.
+  // Guard standalone Delete key press.
+  if (call.name === 'press_key' && normalizeKey(String(call.args.key ?? '')) === 'delete') {
+    if (!config.sessionAllowedCategories.includes('destructive_file')) {
+      return {
+        requiresConfirm: true,
+        level: 'high',
+        category: 'destructive_file',
+        reason: 'Pressing the Delete key may permanently remove selected items.',
+      };
+    }
+  }
+
+  // Check user-supplied custom confirmation keywords + extracted phrases.
   const customKeywords = [
     ...config.customConfirmKeywords,
     ...extractAskBeforePhrases(customInstructions),
@@ -140,12 +164,12 @@ export function assessToolCallRisk(
     }
   }
 
-  // Check built-in hotkey guards.
+  // Check built-in hotkey guards (subset match so extra modifiers cannot bypass).
   if (call.name === 'hotkey' && Array.isArray(call.args.keys)) {
     const keys = call.args.keys.map(String);
     for (const rule of BUILTIN_RISK_RULES) {
       if (!rule.hotkeySets) continue;
-      if (rule.hotkeySets.some((pat) => hotkeyMatches(keys, pat))) {
+      if (rule.hotkeySets.some((pat) => hotkeyContainsAll(keys, pat))) {
         if (config.sessionAllowedCategories.includes(rule.category)) {
           return { requiresConfirm: false, level: 'medium', category: rule.category };
         }
@@ -162,19 +186,13 @@ export function assessToolCallRisk(
   // Check built-in text/label patterns.
   if (combined.length > 0) {
     for (const rule of BUILTIN_RISK_RULES) {
-      // Avoid flagging benign typing of normal words like "delete" inside a prose paragraph
-      // unless it's a button/click label or a destructive shell pattern.
-      const matched = rule.patterns.some((re) => {
-        if (rule.category === 'destructive_file' && re.source === '\\bdelete\\b') {
-          return (
-            call.name === 'click' ||
-            call.name === 'double_click' ||
-            call.name === 'right_click' ||
-            call.name === 'press_key'
-          ) && re.test(combined);
-        }
-        return re.test(combined);
-      });
+      // Avoid flagging benign git checkout as financial.
+      if (rule.category === 'financial' && /\bgit\s+checkout\b/i.test(combined)) {
+        continue;
+      }
+      const matched =
+        rule.patterns.some((re) => re.test(combined)) ||
+        (isClick && Boolean(rule.clickOnlyPatterns?.some((re) => re.test(combined))));
       if (matched) {
         if (config.sessionAllowedCategories.includes(rule.category)) {
           return { requiresConfirm: false, level: 'medium', category: rule.category };
@@ -193,17 +211,24 @@ export function assessToolCallRisk(
 }
 
 /**
- * Extracts lightweight confirmation phrases from natural-language custom
- * instructions like "Ask before deleting clips. Never export without asking."
+ * Extracts confirmation phrases from natural-language custom instructions,
+ * including comma/or-separated lists like:
+ * "Ask before deleting files, sending messages, or exporting."
  */
 export function extractAskBeforePhrases(instructions: string): string[] {
   if (!instructions) return [];
   const results = new Set<string>();
-  const re = /(?:ask before|confirm before|never)\s+([a-z0-9][a-z0-9\s-]{2,28}?)(?=[.,;\n]|\s+without\b|$)/gi;
+  const re = /(?:ask before|confirm before|never)\s+([^.;\n]+?)(?=[.;\n]|\bwithout\b|$)/gi;
   let match: RegExpExecArray | null;
   while ((match = re.exec(instructions)) !== null) {
-    const phrase = match[1].trim().toLowerCase();
-    if (phrase.length >= 3) results.add(phrase);
+    const clause = match[1].trim();
+    const parts = clause.split(/\s*(?:,\s*or\s+|,\s*|\s+or\s+)\s*/i);
+    for (const raw of parts) {
+      const clean = raw.replace(/^(?:always|ever|any)\s+/i, '').trim().toLowerCase();
+      if (clean.length >= 3 && clean.length <= 40) {
+        results.add(clean);
+      }
+    }
   }
   return Array.from(results);
 }

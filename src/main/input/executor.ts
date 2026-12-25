@@ -23,8 +23,11 @@ export class ActionExecutor {
   private nativeDriver: InputDriver;
   readonly mockDriver = new MockInputDriver();
   private lastPlacedPx: { x: number; y: number } | null = null;
+  private lastPlacedAt = 0;
+  private driftStrikeCount = 0;
   private lastX = 0.5;
   private lastY = 0.5;
+  private hideCursorTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly hooks: ExecutorHooks = {}) {
     if (process.platform === 'darwin') {
@@ -52,23 +55,53 @@ export class ActionExecutor {
 
   resetCursorBaseline(): void {
     this.lastPlacedPx = null;
+    this.lastPlacedAt = 0;
+    this.driftStrikeCount = 0;
+  }
+
+  private scheduleCursorHide(): void {
+    if (this.hideCursorTimer) clearTimeout(this.hideCursorTimer);
+    this.hideCursorTimer = setTimeout(() => {
+      this.hooks.onCursorUpdate?.({
+        visible: false,
+        x: this.lastX,
+        y: this.lastY,
+        label: undefined,
+        clicking: false,
+        dragging: false,
+      });
+    }, 3200);
   }
 
   /**
-   * Checks whether the physical mouse moved significantly away from where
-   * SpaceDive last placed it — ensuring human input always takes priority.
+   * Robust human-input priority check that prevents false pauses from DPI rounding,
+   * edge clamping, or trackpad micro-jitter:
+   * - Respects a 400ms settle grace window after SpaceDive places the mouse
+   * - Compares against the ACTUAL OS cursor read right after placement
+   * - Requires 2 consecutive drift samples (> thresholdPx) OR a decisive jump (> 130px)
    */
-  private checkHumanTakeover(thresholdPx = 42): boolean {
+  private checkHumanTakeover(thresholdPx = 72): boolean {
     if (!this.lastPlacedPx || !this.hooks.getPhysicalCursor) return false;
+    if (Date.now() - this.lastPlacedAt < 400) return false;
     const current = this.hooks.getPhysicalCursor();
     if (!current) return false;
-    const dx = current.x - this.lastPlacedPx.x;
-    const dy = current.y - this.lastPlacedPx.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > thresholdPx) {
+
+    const dist = Math.hypot(current.x - this.lastPlacedPx.x, current.y - this.lastPlacedPx.y);
+    if (dist > Math.max(thresholdPx * 1.8, 130)) {
+      this.driftStrikeCount = 0;
       this.hooks.onHumanTakeover?.(dist);
       return true;
     }
+    if (dist > thresholdPx) {
+      this.driftStrikeCount++;
+      if (this.driftStrikeCount >= 2) {
+        this.driftStrikeCount = 0;
+        this.hooks.onHumanTakeover?.(dist);
+        return true;
+      }
+      return false;
+    }
+    this.driftStrikeCount = 0;
     return false;
   }
 
@@ -80,6 +113,7 @@ export class ActionExecutor {
       driverMode: 'auto' | 'native' | 'mock';
       dryRun: boolean;
       humanInputPriority: boolean;
+      mouseTakeoverThresholdPx?: number;
       signal: AbortSignal;
     },
   ): Promise<{ driverUsed: string; supersededByHuman: boolean }> {
@@ -87,9 +121,15 @@ export class ActionExecutor {
     const driver = await this.resolveDriver(options.driverMode, options.dryRun);
     const isPointerAction =
       action.x !== undefined && action.y !== undefined && action.type !== 'wait';
+    const threshold = Math.max(36, options.mouseTakeoverThresholdPx ?? 72);
+
+    if (this.hideCursorTimer) {
+      clearTimeout(this.hideCursorTimer);
+      this.hideCursorTimer = undefined;
+    }
 
     if (options.humanInputPriority && driver.name !== 'mock-simulator') {
-      if (this.checkHumanTakeover()) {
+      if (this.checkHumanTakeover(threshold)) {
         return { driverUsed: driver.name, supersededByHuman: true };
       }
     }
@@ -104,7 +144,6 @@ export class ActionExecutor {
       for (let i = 1; i <= steps; i++) {
         checkAborted(options.signal);
         const t = i / steps;
-        // Smooth ease-out curve for natural cursor glide
         const ease = 1 - Math.pow(1 - t, 3);
         const ix = fromX + (targetX - fromX) * ease;
         const iy = fromY + (targetY - fromY) * ease;
@@ -120,9 +159,6 @@ export class ActionExecutor {
           await sleepAbortable(Math.round(profile.cursorGlideMs / steps), options.signal);
         }
       }
-
-      this.lastX = targetX;
-      this.lastY = targetY;
 
       if (action.type.includes('click')) {
         await sleepAbortable(profile.preClickPauseMs, options.signal);
@@ -144,18 +180,20 @@ export class ActionExecutor {
       dragDurationMs: profile.dragDurationMs,
     });
 
-    if (isPointerAction && driver.name !== 'mock-simulator') {
-      const px = normToDisplayPx(
-        action.type === 'drag' ? action.endX ?? action.x! : action.x!,
-        action.type === 'drag' ? action.endY ?? action.y! : action.y!,
-        display,
-      );
-      this.lastPlacedPx = px;
-      this.lastX = action.type === 'drag' ? action.endX ?? action.x! : action.x!;
-      this.lastY = action.type === 'drag' ? action.endY ?? action.y! : action.y!;
-    } else if (action.type === 'drag' && action.endX !== undefined && action.endY !== undefined) {
-      this.lastX = action.endX;
-      this.lastY = action.endY;
+    // Record baseline ONLY after successful execution, using the ACTUAL OS cursor reading
+    // so DPI scaling / edge clamping never falsely triggers "mouse moved" takeover.
+    if (isPointerAction) {
+      const finalX = action.type === 'drag' ? action.endX ?? action.x! : action.x!;
+      const finalY = action.type === 'drag' ? action.endY ?? action.y! : action.y!;
+      this.lastX = finalX;
+      this.lastY = finalY;
+
+      if (driver.name !== 'mock-simulator') {
+        const actualCursor = this.hooks.getPhysicalCursor?.();
+        this.lastPlacedPx = actualCursor ?? normToDisplayPx(finalX, finalY, display);
+        this.lastPlacedAt = Date.now();
+        this.driftStrikeCount = 0;
+      }
     }
 
     await sleepAbortable(profile.postActionDelayMs, options.signal);
@@ -169,6 +207,7 @@ export class ActionExecutor {
         clicking: false,
         dragging: false,
       });
+      this.scheduleCursorHide();
     }
 
     return { driverUsed: driver.name, supersededByHuman: false };

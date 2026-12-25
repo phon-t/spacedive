@@ -1,17 +1,51 @@
 import { MODEL_SPEED_PROFILES } from '../../shared/defaults';
 import { toOpenAITools } from '../../shared/tools';
 import type { ConnectionTestResult, ProviderProfile, ToolCall } from '../../shared/types';
-import { joinUrl, pickModel, type AgentTurnRequest, type AgentTurnResponse, type TurnModelAdapter } from './base';
+import {
+  combineAbortWithTimeout,
+  extractErrorMessage,
+  isLocalEndpoint,
+  joinUrl,
+  normalizeToolCallId,
+  parseJsonSafe,
+  pickModel,
+  type AgentTurnRequest,
+  type AgentTurnResponse,
+  type TurnModelAdapter,
+} from './base';
 
 function buildHeaders(profile: ProviderProfile): Record<string, string> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(profile.headers ?? {}),
-  };
-  if (profile.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+  const headers = new Headers();
+  headers.set('Content-Type', 'application/json');
+  for (const [k, v] of Object.entries(profile.headers ?? {})) {
+    if (k.trim() && v !== undefined) headers.set(k.trim(), v);
   }
-  return headers;
+  const key = profile.apiKey?.trim();
+  if (key && !headers.has('authorization')) {
+    headers.set('Authorization', `Bearer ${key}`);
+  }
+  const out: Record<string, string> = {};
+  headers.forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+}
+
+function usesModernCompletionTokens(baseUrl: string, model: string): boolean {
+  const isOpenAI = /api\.openai\.com/i.test(baseUrl);
+  const m = model.toLowerCase();
+  if (isOpenAI && /^(o[1-9]|gpt-5|gpt-6)/i.test(m)) return true;
+  if (/\/(gpt-5|gpt-6|o[1-9])/i.test(m)) return true;
+  return false;
+}
+
+function isReasoningModel(model: string): boolean {
+  const m = model.toLowerCase();
+  return /^(o[1-9]|gpt-5|gpt-6)|deepseek-reasoner|gpt-6\.\d-astra/i.test(m);
+}
+
+function isMistral(baseUrl: string): boolean {
+  return /api\.mistral\.ai/i.test(baseUrl);
 }
 
 export class OpenAICompatibleAdapter implements TurnModelAdapter {
@@ -19,7 +53,21 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
 
   async runTurn(req: AgentTurnRequest): Promise<AgentTurnResponse> {
     const model = pickModel(this.profile, req.modelSpeed);
+    if (!model) {
+      throw new Error(`No model selected for "${this.profile.name}". Set a model in Settings → Providers & APIs.`);
+    }
+    if (!this.profile.apiKey?.trim() && !isLocalEndpoint(this.profile.baseUrl)) {
+      throw new Error(`Missing API key for "${this.profile.name}". Add it in Settings → Providers & APIs.`);
+    }
+
     const speedProfile = MODEL_SPEED_PROFILES[req.modelSpeed];
+    const strictIds = isMistral(this.profile.baseUrl);
+    const idMap = new Map<string, string>();
+    const mapId = (raw: string) => {
+      if (!strictIds) return raw;
+      if (!idMap.has(raw)) idMap.set(raw, normalizeToolCallId(raw));
+      return idMap.get(raw)!;
+    };
 
     const messages: Array<Record<string, unknown>> = [
       { role: 'system', content: req.systemPrompt },
@@ -39,16 +87,24 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
           });
           messages.push({ role: 'user', content });
         } else {
-          messages.push({ role: 'user', content: msg.text ?? '' });
+          messages.push({ role: 'user', content: msg.text || 'Continue.' });
         }
       } else if (msg.role === 'assistant') {
+        const hasCalls = Boolean(msg.toolCalls && msg.toolCalls.length > 0);
+        if (!msg.text && !hasCalls) continue;
         const entry: Record<string, unknown> = {
           role: 'assistant',
-          content: msg.text || null,
+          content: msg.text || (hasCalls ? null : ''),
         };
-        if (msg.toolCalls && msg.toolCalls.length > 0) {
-          entry.tool_calls = msg.toolCalls.map((tc) => ({
-            id: tc.id,
+        if (msg.rawProviderKind === 'openai-compatible' && msg.rawAssistant && typeof msg.rawAssistant === 'object') {
+          const raw = msg.rawAssistant as { reasoning_content?: string };
+          if (typeof raw.reasoning_content === 'string') {
+            entry.reasoning_content = raw.reasoning_content;
+          }
+        }
+        if (hasCalls) {
+          entry.tool_calls = msg.toolCalls!.map((tc) => ({
+            id: mapId(tc.id),
             type: 'function',
             function: {
               name: tc.name,
@@ -57,105 +113,193 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
           }));
         }
         messages.push(entry);
-      } else if (msg.role === 'tool' && msg.toolResults) {
+      } else if (msg.role === 'tool' && msg.toolResults && msg.toolResults.length > 0) {
+        // CRITICAL: emit ALL role:'tool' messages contiguously BEFORE any user image messages.
+        const deferredImages: Array<{ mime: string; base64: string; name: string }> = [];
         for (const tr of msg.toolResults) {
           messages.push({
             role: 'tool',
-            tool_call_id: tr.toolCallId,
-            content: tr.output,
+            tool_call_id: mapId(tr.toolCallId),
+            content: tr.output || (tr.ok ? 'OK' : 'Error'),
           });
           if (tr.imageBase64 && this.profile.supportsVision) {
-            messages.push({
-              role: 'user',
-              content: [
-                { type: 'text', text: 'Updated screen after action:' },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: `data:${tr.imageMime ?? 'image/jpeg'};base64,${tr.imageBase64}`,
-                    detail: req.modelSpeed === 'fastest' ? 'low' : 'auto',
-                  },
-                },
-              ],
+            deferredImages.push({
+              mime: tr.imageMime ?? 'image/jpeg',
+              base64: tr.imageBase64,
+              name: tr.name,
             });
           }
         }
+        if (deferredImages.length > 0) {
+          const latest = deferredImages[deferredImages.length - 1];
+          messages.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: `Updated screen after ${latest.name}:` },
+              {
+                type: 'image_url',
+                image_url: {
+                  url: `data:${latest.mime};base64,${latest.base64}`,
+                  detail: req.modelSpeed === 'fastest' ? 'low' : 'auto',
+                },
+              },
+            ],
+          });
+        }
       }
     }
+
+    const useModernTokens = usesModernCompletionTokens(this.profile.baseUrl, model);
+    const reasoning = isReasoningModel(model);
+    const maxBudget = reasoning ? Math.max(2048, speedProfile.maxTokens * 2) : speedProfile.maxTokens;
 
     const body: Record<string, unknown> = {
       model,
       messages,
-      tools: toOpenAITools(req.tools),
-      tool_choice: 'auto',
-      max_tokens: speedProfile.maxTokens,
-      temperature: 0.2,
     };
+
+    if (useModernTokens) {
+      body.max_completion_tokens = maxBudget;
+    } else {
+      body.max_tokens = maxBudget;
+    }
+
+    if (reasoning) {
+      if (/api\.openai\.com/i.test(this.profile.baseUrl)) {
+        body.reasoning_effort = speedProfile.reasoningEffort;
+      }
+    } else {
+      body.temperature = 0.2;
+    }
+
+    if (req.tools.length > 0) {
+      body.tools = toOpenAITools(req.tools);
+      body.tool_choice = 'auto';
+    }
 
     const url = joinUrl(this.profile.baseUrl, '/chat/completions');
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: buildHeaders(this.profile),
-      body: JSON.stringify(body),
-      signal: req.signal,
-    });
+    const timeout = combineAbortWithTimeout(req.signal, 60000);
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Provider HTTP ${res.status}: ${errText.slice(0, 320)}`);
-    }
+    try {
+      let res = await fetch(url, {
+        method: 'POST',
+        headers: buildHeaders(this.profile),
+        body: JSON.stringify(body),
+        signal: timeout.signal,
+      });
 
-    const data = (await res.json()) as {
-      choices?: Array<{
-        message?: {
-          content?: string | Array<{ type?: string; text?: string }>;
-          tool_calls?: Array<{
-            id?: string;
-            function?: { name?: string; arguments?: string };
-          }>;
-        };
-      }>;
-    };
-
-    const choiceMsg = data.choices?.[0]?.message;
-    let text = '';
-    if (typeof choiceMsg?.content === 'string') {
-      text = choiceMsg.content;
-    } else if (Array.isArray(choiceMsg?.content)) {
-      text = choiceMsg.content.map((p) => p.text ?? '').join('');
-    }
-
-    const toolCalls: ToolCall[] = [];
-    for (const tc of choiceMsg?.tool_calls ?? []) {
-      const name = tc.function?.name;
-      if (!name) continue;
-      let args: Record<string, unknown> = {};
-      if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
-        try {
-          args = JSON.parse(tc.function.arguments) as Record<string, unknown>;
-        } catch {
-          args = {};
+      // Automatic compatibility retry for unsupported parameter names (max_tokens / temperature / reasoning_effort).
+      if (res.status === 400) {
+        const errBody = await res.text().catch(() => '');
+        let patched = false;
+        if (/max_tokens/i.test(errBody) && 'max_tokens' in body) {
+          body.max_completion_tokens = body.max_tokens;
+          delete body.max_tokens;
+          patched = true;
+        } else if (/max_completion_tokens/i.test(errBody) && 'max_completion_tokens' in body) {
+          body.max_tokens = body.max_completion_tokens;
+          delete body.max_completion_tokens;
+          patched = true;
+        }
+        if (/temperature/i.test(errBody) && 'temperature' in body) {
+          delete body.temperature;
+          patched = true;
+        }
+        if (/reasoning_effort/i.test(errBody) && 'reasoning_effort' in body) {
+          delete body.reasoning_effort;
+          patched = true;
+        }
+        if (/tool_choice/i.test(errBody) && 'tool_choice' in body) {
+          delete body.tool_choice;
+          patched = true;
+        }
+        if (patched) {
+          res = await fetch(url, {
+            method: 'POST',
+            headers: buildHeaders(this.profile),
+            body: JSON.stringify(body),
+            signal: timeout.signal,
+          });
+        } else {
+          throw new Error(extractErrorMessage(errBody, res.status, res.statusText));
         }
       }
-      toolCalls.push({
-        id: tc.id || `tc_${Date.now()}_${toolCalls.length}`,
-        name,
-        args,
-      });
-    }
 
-    return { text: text.trim(), toolCalls, rawAssistant: choiceMsg };
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(extractErrorMessage(errText, res.status, res.statusText));
+      }
+
+      const data = await parseJsonSafe<{
+        choices?: Array<{
+          finish_reason?: string;
+          message?: {
+            content?: string | Array<{ type?: string; text?: string }>;
+            reasoning_content?: string;
+            tool_calls?: Array<{
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>;
+      }>(res);
+
+      const choice = data.choices?.[0];
+      const choiceMsg = choice?.message;
+      let text = '';
+      if (typeof choiceMsg?.content === 'string') {
+        text = choiceMsg.content;
+      } else if (Array.isArray(choiceMsg?.content)) {
+        text = choiceMsg.content.map((p) => p.text ?? '').join('');
+      }
+
+      const toolCalls: ToolCall[] = [];
+      for (const tc of choiceMsg?.tool_calls ?? []) {
+        const name = tc.function?.name;
+        if (!name) continue;
+        let args: Record<string, unknown> = {};
+        if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
+          try {
+            const parsed = JSON.parse(tc.function.arguments) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              args = parsed as Record<string, unknown>;
+            } else {
+              throw new Error('Arguments must be a JSON object');
+            }
+          } catch {
+            // Skip malformed tool call instead of silently clicking (500, 500)!
+            continue;
+          }
+        }
+        toolCalls.push({
+          id: tc.id || `tc_${Date.now()}_${toolCalls.length}`,
+          name,
+          args,
+        });
+      }
+
+      if (!text.trim() && toolCalls.length === 0 && choice?.finish_reason === 'length') {
+        text = 'Response hit the output token limit before acting. Try Default model speed or retry.';
+      }
+
+      return { text: text.trim(), toolCalls, rawAssistant: choiceMsg };
+    } finally {
+      timeout.cleanup();
+    }
   }
 }
 
 export async function testOpenAICompatible(profile: ProviderProfile): Promise<ConnectionTestResult> {
   const start = Date.now();
+  if (!profile.apiKey?.trim() && !isLocalEndpoint(profile.baseUrl)) {
+    return { ok: false, latencyMs: 0, message: 'Enter an API key first (not required for localhost).' };
+  }
   try {
     const modelsUrl = joinUrl(profile.baseUrl, '/models');
     const res = await fetch(modelsUrl, {
       method: 'GET',
       headers: buildHeaders(profile),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(10000),
     });
     const latencyMs = Date.now() - start;
     if (!res.ok) {
@@ -163,20 +307,31 @@ export async function testOpenAICompatible(profile: ProviderProfile): Promise<Co
       return {
         ok: false,
         latencyMs,
-        message: `HTTP ${res.status}: ${text.slice(0, 180) || res.statusText}`,
+        message: extractErrorMessage(text, res.status, res.statusText),
       };
     }
-    const json = (await res.json()) as { data?: Array<{ id?: string }> };
-    const detectedModels = (json.data ?? [])
-      .map((m) => m.id)
+    const json = await parseJsonSafe<{
+      data?: Array<{ id?: string }>;
+      models?: Array<{ name?: string; model?: string }>;
+    }>(res);
+    const detectedModels = [
+      ...(json.data ?? []).map((m) => m.id),
+      ...(json.models ?? []).map((m) => m.name || m.model),
+    ]
       .filter((id): id is string => Boolean(id))
-      .slice(0, 25);
-    return {
-      ok: true,
-      latencyMs,
-      message: `Connected (${detectedModels.length} model${detectedModels.length === 1 ? '' : 's'} listed).`,
-      detectedModels,
-    };
+      .sort((a, b) => a.localeCompare(b));
+
+    const targetModel = profile.model.trim();
+    const modelFound =
+      !targetModel || detectedModels.length === 0
+        ? undefined
+        : detectedModels.includes(targetModel);
+
+    let message = `Connected (${detectedModels.length} model${detectedModels.length === 1 ? '' : 's'} available).`;
+    if (modelFound === false) {
+      message = `Connected (${detectedModels.length} models), but "${targetModel}" was not found in the list — pick one below.`;
+    }
+    return { ok: true, latencyMs, message, detectedModels, modelFound };
   } catch (err) {
     return {
       ok: false,

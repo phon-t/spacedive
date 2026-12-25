@@ -6,60 +6,56 @@ import { checkAborted, normToDisplayPx, sleepAbortable, type ExecuteOptions, typ
 const execFileAsync = promisify(execFile);
 
 function escapeSendKeys(text: string): string {
-  return text.replace(/[+^%~(){}[\]]/g, '{$&}');
+  return text.replace(/[+^%~(){}[\]]/g, '{$&}').replace(/\r?\n/g, '{ENTER}').replace(/\t/g, '{TAB}');
 }
 
 function mapKeyToSendKeys(key: string): string {
   const lower = key.trim().toLowerCase();
   const map: Record<string, string> = {
-    enter: '{ENTER}',
-    return: '{ENTER}',
-    tab: '{TAB}',
-    esc: '{ESC}',
-    escape: '{ESC}',
-    backspace: '{BACKSPACE}',
-    delete: '{DELETE}',
-    up: '{UP}',
-    down: '{DOWN}',
-    left: '{LEFT}',
-    right: '{RIGHT}',
-    home: '{HOME}',
-    end: '{END}',
-    pageup: '{PGUP}',
-    pagedown: '{PGDN}',
+    enter: '{ENTER}', return: '{ENTER}', tab: '{TAB}', esc: '{ESC}', escape: '{ESC}',
+    backspace: '{BACKSPACE}', delete: '{DELETE}', insert: '{INS}', capslock: '{CAPSLOCK}',
+    printscreen: '{PRTSC}',
+    up: '{UP}', down: '{DOWN}', left: '{LEFT}', right: '{RIGHT}',
+    home: '{HOME}', end: '{END}', pageup: '{PGUP}', pagedown: '{PGDN}',
     space: ' ',
+    f1: '{F1}', f2: '{F2}', f3: '{F3}', f4: '{F4}', f5: '{F5}', f6: '{F6}',
+    f7: '{F7}', f8: '{F8}', f9: '{F9}', f10: '{F10}', f11: '{F11}', f12: '{F12}',
   };
   return map[lower] ?? escapeSendKeys(key);
 }
 
 /**
- * Windows input driver using PowerShell + user32.dll (SetCursorPos, mouse_event)
- * and System.Windows.Forms.SendKeys. Zero native C++ build steps required.
+ * Windows input driver using PowerShell + user32.dll with SetProcessDPIAware()
+ * so coordinates match scaled (125%/150%/200%) displays 1:1.
+ * Fixes cmd/meta/win hotkey handling (real LWin VK 0x5B instead of Ctrl).
  */
 export class WindowsInputDriver implements InputDriver {
-  readonly name = 'windows-user32-ps';
+  readonly name = 'windows-user32-dpi-aware';
 
   async isAvailable(): Promise<boolean> {
     return process.platform === 'win32';
   }
 
-  private async runPs(script: string): Promise<void> {
+  private async runPs(script: string, signal?: AbortSignal): Promise<void> {
     const wrapped = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class SDInput {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 }
 "@ -ErrorAction SilentlyContinue
+[SDInput]::SetProcessDPIAware() | Out-Null
 Add-Type -AssemblyName System.Windows.Forms
 ${script}
 `;
     await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', wrapped],
-      { timeout: 12000 },
+      { timeout: 12000, signal },
     );
   }
 
@@ -69,7 +65,7 @@ ${script}
     switch (action.type) {
       case 'move_mouse': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
-        await this.runPs(`[SDInput]::SetCursorPos(${x}, ${y}) | Out-Null`);
+        await this.runPs(`[SDInput]::SetCursorPos(${x}, ${y}) | Out-Null`, opts.signal);
         break;
       }
       case 'click':
@@ -89,7 +85,7 @@ ${script}
             [SDInput]::mouse_event(${up}, 0, 0, 0, [UIntPtr]::Zero)
             if ($i -lt ${repeat - 1}) { Start-Sleep -Milliseconds 55 }
           }
-        `);
+        `, opts.signal);
         break;
       }
       case 'drag': {
@@ -100,48 +96,76 @@ ${script}
         await this.runPs(`
           [SDInput]::SetCursorPos(${start.x}, ${start.y}) | Out-Null
           [SDInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-          for ($i = 1; $i -le ${steps}; $i++) {
-            $cx = [int](${start.x} + (${end.x} - ${start.x}) * $i / ${steps})
-            $cy = [int](${start.y} + (${end.y} - ${start.y}) * $i / ${steps})
-            [SDInput]::SetCursorPos($cx, $cy) | Out-Null
-            Start-Sleep -Milliseconds ${stepMs}
+          try {
+            for ($i = 1; $i -le ${steps}; $i++) {
+              $cx = [int](${start.x} + (${end.x} - ${start.x}) * $i / ${steps})
+              $cy = [int](${start.y} + (${end.y} - ${start.y}) * $i / ${steps})
+              [SDInput]::SetCursorPos($cx, $cy) | Out-Null
+              Start-Sleep -Milliseconds ${stepMs}
+            }
+          } finally {
+            [SDInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
           }
-          [SDInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-        `);
+        `, opts.signal);
         break;
       }
       case 'scroll': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
-        const deltaY = Math.round(-(action.dy ?? 0) * 120);
+        const dy = Number.isFinite(action.dy) ? Math.round(-(action.dy ?? 0) * 120) : 0;
+        const dx = Number.isFinite(action.dx) ? Math.round((action.dx ?? 0) * 120) : 0;
         await this.runPs(`
           [SDInput]::SetCursorPos(${x}, ${y}) | Out-Null
-          [SDInput]::mouse_event(0x0800, 0, 0, ${deltaY}, [UIntPtr]::Zero)
-        `);
+          if (${dy} -ne 0) { [SDInput]::mouse_event(0x0800, 0, 0, ${dy}, [UIntPtr]::Zero) }
+          if (${dx} -ne 0) { [SDInput]::mouse_event(0x1000, 0, 0, ${dx}, [UIntPtr]::Zero) }
+        `, opts.signal);
         break;
       }
       case 'type_text': {
-        const safe = escapeSendKeys(action.text ?? '').replace(/'/g, "''");
-        await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${safe}')`);
+        if (!action.text) break;
+        const safe = escapeSendKeys(action.text).replace(/'/g, "''");
+        await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${safe}')`, opts.signal);
         break;
       }
       case 'press_key': {
-        const mapped = mapKeyToSendKeys(action.key ?? 'enter').replace(/'/g, "''");
-        await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${mapped}')`);
+        const lower = (action.key ?? 'enter').trim().toLowerCase();
+        if (lower === 'win' || lower === 'super' || lower === 'meta' || lower === 'cmd') {
+          await this.runPs(`
+            [SDInput]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 20
+            [SDInput]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
+          `, opts.signal);
+        } else {
+          const mapped = mapKeyToSendKeys(lower).replace(/'/g, "''");
+          await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${mapped}')`, opts.signal);
+        }
         break;
       }
       case 'hotkey': {
         const keys = (action.keys ?? []).map((k) => k.trim().toLowerCase());
+        const useWin = keys.some((k) => k === 'win' || k === 'super' || k === 'meta');
         let prefix = '';
         let main = '';
         for (const k of keys) {
-          if (k === 'ctrl' || k === 'control') prefix += '^';
+          if (k === 'ctrl' || k === 'control' || k === 'cmd' || k === 'command') prefix += '^';
           else if (k === 'shift') prefix += '+';
           else if (k === 'alt' || k === 'option') prefix += '%';
-          else if (k === 'cmd' || k === 'meta' || k === 'win') prefix += '^';
+          else if (k === 'win' || k === 'super' || k === 'meta') continue;
           else main = mapKeyToSendKeys(k);
         }
         const combo = `${prefix}${main}`.replace(/'/g, "''");
-        await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${combo}')`);
+        if (useWin) {
+          await this.runPs(`
+            [SDInput]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+            try {
+              Start-Sleep -Milliseconds 15
+              if ('${combo}') { [System.Windows.Forms.SendKeys]::SendWait('${combo}') }
+            } finally {
+              [SDInput]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
+            }
+          `, opts.signal);
+        } else {
+          await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${combo}')`, opts.signal);
+        }
         break;
       }
       case 'wait':

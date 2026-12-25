@@ -1,16 +1,32 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DEFAULT_SETTINGS } from '../../shared/defaults';
-import type { MemoryItem, SpaceDiveSettings } from '../../shared/types';
+import { DEFAULT_PROVIDERS, DEFAULT_SETTINGS } from '../../shared/defaults';
+import type { MemoryItem, ProviderProfile, SpaceDiveSettings } from '../../shared/types';
 
 interface PersistedShape {
   settings: Partial<SpaceDiveSettings>;
   memory: MemoryItem[];
 }
 
+const ENV_KEY_MAP: Record<string, string> = {
+  'openai-compat-default': 'OPENAI_API_KEY',
+  'openai-realtime': 'OPENAI_API_KEY',
+  'anthropic-default': 'ANTHROPIC_API_KEY',
+  'gemini-rest': 'GEMINI_API_KEY',
+  'gemini-live': 'GEMINI_API_KEY',
+  'openrouter-default': 'OPENROUTER_API_KEY',
+  'xai-grok': 'XAI_API_KEY',
+  'deepseek-direct': 'DEEPSEEK_API_KEY',
+  'groq-fast': 'GROQ_API_KEY',
+  'mistral-api': 'MISTRAL_API_KEY',
+};
+
 /**
- * Privacy-first JSON store: persists configuration and user-approved memory items only.
- * Screenshots, video frames, and microphone audio are NEVER persisted here.
+ * Privacy-first JSON store:
+ * - Merges new default presets cleanly without wiping user keys
+ * - Keeps environment-variable API keys EPHEMERAL (never written to disk!)
+ * - Writes atomically with mode 0o600 permissions and backs up corrupt configs
+ * - Screenshots, video frames, and microphone audio are NEVER persisted here.
  */
 export class SpaceDiveStore {
   private readonly filePath: string;
@@ -23,30 +39,80 @@ export class SpaceDiveStore {
     this.load();
   }
 
+  private mergeProviders(saved?: ProviderProfile[]): ProviderProfile[] {
+    if (!Array.isArray(saved) || saved.length === 0) {
+      return structuredClone(DEFAULT_PROVIDERS);
+    }
+
+    const byId = new Map<string, ProviderProfile>();
+    for (const def of DEFAULT_PROVIDERS) {
+      byId.set(def.id, structuredClone(def));
+    }
+
+    const merged: ProviderProfile[] = [];
+    for (const userP of saved) {
+      if (!userP || typeof userP.id !== 'string') continue;
+      const def = byId.get(userP.id);
+      if (def) {
+        merged.push({
+          ...def,
+          ...userP,
+          apiKey: typeof userP.apiKey === 'string' ? userP.apiKey : '',
+          apiKeyFromEnv: false,
+          // Always pick up docs/hints and companion models from latest defaults if missing.
+          docsUrl: userP.docsUrl || def.docsUrl,
+          setupHint: def.setupHint,
+          companionModel: userP.companionModel || def.companionModel,
+        });
+        byId.delete(userP.id);
+      } else {
+        merged.push({
+          ...userP,
+          apiKey: typeof userP.apiKey === 'string' ? userP.apiKey : '',
+          apiKeyFromEnv: false,
+        });
+      }
+    }
+
+    // Append any newly added default presets that weren't present in older configs.
+    for (const remainingDef of byId.values()) {
+      merged.push(remainingDef);
+    }
+    return merged;
+  }
+
   private load(): void {
     try {
-      if (!existsSync(this.filePath)) {
-        this.applyEnvFallbacks();
-        return;
-      }
+      if (!existsSync(this.filePath)) return;
       const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedShape>;
       if (raw.settings) {
+        const providers = this.mergeProviders(raw.settings.providers);
+        const activeProviderId =
+          providers.some((p) => p.id === raw.settings?.activeProviderId)
+            ? raw.settings!.activeProviderId!
+            : providers[0].id;
+        const fallbackProviderId =
+          raw.settings.fallbackProviderId &&
+          raw.settings.fallbackProviderId !== activeProviderId &&
+          providers.some((p) => p.id === raw.settings?.fallbackProviderId)
+            ? raw.settings.fallbackProviderId
+            : undefined;
+
         this.settings = {
           ...structuredClone(DEFAULT_SETTINGS),
           ...raw.settings,
+          providers,
+          activeProviderId,
+          fallbackProviderId,
           overlayStyle: { ...DEFAULT_SETTINGS.overlayStyle, ...(raw.settings.overlayStyle ?? {}) },
           hotkeys: { ...DEFAULT_SETTINGS.hotkeys, ...(raw.settings.hotkeys ?? {}) },
           safety: {
             ...DEFAULT_SETTINGS.safety,
             ...(raw.settings.safety ?? {}),
-            sessionAllowedCategories: [], // Never persist session-only bypasses across restarts
+            sessionAllowedCategories: [],
           },
           usage: { ...DEFAULT_SETTINGS.usage, ...(raw.settings.usage ?? {}) },
           privacy: { ...DEFAULT_SETTINGS.privacy, ...(raw.settings.privacy ?? {}) },
-          providers:
-            Array.isArray(raw.settings.providers) && raw.settings.providers.length > 0
-              ? raw.settings.providers
-              : structuredClone(DEFAULT_SETTINGS.providers),
         };
       }
       if (Array.isArray(raw.memory)) {
@@ -55,57 +121,101 @@ export class SpaceDiveStore {
         );
       }
     } catch {
+      try {
+        if (existsSync(this.filePath)) {
+          copyFileSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
+        }
+      } catch {
+        // Ignore backup errors
+      }
       this.settings = structuredClone(DEFAULT_SETTINGS);
       this.memory = [];
     }
-    this.applyEnvFallbacks();
   }
 
-  private applyEnvFallbacks(): void {
-    // Allow zero-config startup when API keys are set in environment variables.
-    const envMap: Record<string, string | undefined> = {
-      'openai-compat-default': process.env.OPENAI_API_KEY,
-      'openai-realtime': process.env.OPENAI_API_KEY,
-      'anthropic-default': process.env.ANTHROPIC_API_KEY,
-      'gemini-rest': process.env.GEMINI_API_KEY,
-      'gemini-live': process.env.GEMINI_API_KEY,
-      'openrouter-default': process.env.OPENROUTER_API_KEY,
-    };
-    for (const p of this.settings.providers) {
-      if (!p.apiKey && envMap[p.id]) {
-        p.apiKey = envMap[p.id]!;
+  private applyEnvOverlay(s: SpaceDiveSettings): SpaceDiveSettings {
+    const out = structuredClone(s);
+    for (const p of out.providers) {
+      if (p.apiKey.trim()) continue;
+      let envVal = process.env[ENV_KEY_MAP[p.id] ?? ''];
+      if (!envVal && (p.id === 'gemini-rest' || p.id === 'gemini-live')) {
+        envVal = process.env.GOOGLE_API_KEY;
+      }
+      if (envVal?.trim()) {
+        p.apiKey = envVal.trim();
+        p.apiKeyFromEnv = true;
       }
     }
     if (process.env.OLLAMA_BASE_URL) {
-      const ollama = this.settings.providers.find((p) => p.id === 'ollama-local');
-      if (ollama) ollama.baseUrl = process.env.OLLAMA_BASE_URL;
+      const ollama = out.providers.find((p) => p.id === 'ollama-local');
+      if (ollama && !ollama.baseUrl.includes(process.env.OLLAMA_BASE_URL)) {
+        const b = process.env.OLLAMA_BASE_URL.replace(/\/+$/, '');
+        ollama.baseUrl = /\/v1$/i.test(b) ? b : `${b}/v1`;
+      }
     }
+    return out;
   }
 
   private save(): void {
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
+      const sanitizedProviders = this.settings.providers.map((p) => ({
+        ...p,
+        apiKey: p.apiKeyFromEnv ? '' : p.apiKey,
+        apiKeyFromEnv: undefined,
+      }));
       const data: PersistedShape = {
         settings: {
           ...this.settings,
+          providers: sanitizedProviders,
           safety: { ...this.settings.safety, sessionAllowedCategories: [] },
         },
         memory: this.memory,
       };
-      writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf8');
+      const tmp = `${this.filePath}.tmp`;
+      writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+      renameSync(tmp, this.filePath);
     } catch {
-      // Ignore write failures in read-only environments
+      // Ignore write errors in read-only environments
     }
   }
 
   getSettings(): SpaceDiveSettings {
-    return structuredClone(this.settings);
+    return this.applyEnvOverlay(this.settings);
   }
 
   updateSettings(patch: Partial<SpaceDiveSettings>): SpaceDiveSettings {
+    // Only persist session-scoped flags in memory; strip env-injected keys before saving.
+    const incomingProviders =
+      Array.isArray(patch.providers) && patch.providers.length > 0
+        ? patch.providers.map((p) => ({
+            ...p,
+            apiKey: p.apiKeyFromEnv ? '' : (p.apiKey ?? ''),
+            apiKeyFromEnv: undefined,
+          }))
+        : this.settings.providers;
+
+    const activeProviderId = incomingProviders.some(
+      (p) => p.id === (patch.activeProviderId ?? this.settings.activeProviderId),
+    )
+      ? (patch.activeProviderId ?? this.settings.activeProviderId)
+      : incomingProviders[0].id;
+
+    const rawFallback =
+      'fallbackProviderId' in patch ? patch.fallbackProviderId : this.settings.fallbackProviderId;
+    const fallbackProviderId =
+      rawFallback &&
+      rawFallback !== activeProviderId &&
+      incomingProviders.some((p) => p.id === rawFallback)
+        ? rawFallback
+        : undefined;
+
     this.settings = {
       ...this.settings,
       ...patch,
+      providers: incomingProviders,
+      activeProviderId,
+      fallbackProviderId,
       overlayStyle: patch.overlayStyle
         ? { ...this.settings.overlayStyle, ...patch.overlayStyle }
         : this.settings.overlayStyle,

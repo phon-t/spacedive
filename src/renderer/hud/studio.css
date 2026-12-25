@@ -1,6 +1,6 @@
 .stx-window {
   width: 100%;
-  height: min(620px, 86vh);
+  height: min(574px, calc(100vh - 138px));
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 16px;

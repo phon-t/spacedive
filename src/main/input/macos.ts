@@ -6,32 +6,26 @@ import { checkAborted, normToDisplayPx, sleepAbortable, type ExecuteOptions, typ
 const execFileAsync = promisify(execFile);
 
 const MAC_KEYCODES: Record<string, number> = {
-  return: 36,
-  enter: 36,
-  tab: 48,
-  space: 49,
-  backspace: 51,
-  delete: 117,
-  escape: 53,
-  esc: 53,
-  left: 123,
-  right: 124,
-  down: 125,
-  up: 126,
-  home: 115,
-  end: 119,
-  pageup: 116,
-  pagedown: 121,
+  return: 36, enter: 36, tab: 48, space: 49, backspace: 51, delete: 117,
+  escape: 53, esc: 53, left: 123, right: 124, down: 125, up: 126,
+  home: 115, end: 119, pageup: 116, pagedown: 121,
+  f1: 122, f2: 120, f3: 99, f4: 118, f5: 96, f6: 97,
+  f7: 98, f8: 100, f9: 101, f10: 109, f11: 103, f12: 111,
   a: 0, b: 11, c: 8, d: 2, e: 14, f: 3, g: 5, h: 4, i: 34, j: 38,
   k: 40, l: 37, m: 46, n: 45, o: 31, p: 35, q: 12, r: 15, s: 1, t: 17,
   u: 32, v: 9, w: 13, x: 7, y: 16, z: 6,
   '0': 29, '1': 18, '2': 19, '3': 20, '4': 21, '5': 23, '6': 22, '7': 26, '8': 28, '9': 25,
+  '-': 27, '=': 24, '[': 33, ']': 30, '\\': 42, ';': 41, "'": 39, ',': 43, '.': 47, '/': 44, '`': 50,
 };
+
+function finiteInt(val: number | undefined, fallback = 0): number {
+  return typeof val === 'number' && Number.isFinite(val) ? Math.round(val) : fallback;
+}
 
 /**
  * macOS input driver powered by CoreGraphics CGEvent via JXA (osascript).
- * Avoids native C++ addon compilation (node-gyp) while supporting clicks,
- * drags, scrolling, Unicode typing, and shortcut chords.
+ * Uses CGEventKeyboardSetUnicodeString for arbitrary Unicode typing without
+ * AppleScript string-escaping injection or non-US layout issues.
  */
 export class MacOSInputDriver implements InputDriver {
   readonly name = 'macos-cgevent-jxa';
@@ -40,12 +34,12 @@ export class MacOSInputDriver implements InputDriver {
     return process.platform === 'darwin';
   }
 
-  private async runJxa(script: string): Promise<void> {
-    await execFileAsync('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 10000 });
+  private async runJxa(script: string, signal?: AbortSignal): Promise<void> {
+    await execFileAsync('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 10000, signal });
   }
 
-  private async runAppleScript(script: string): Promise<void> {
-    await execFileAsync('osascript', ['-e', script], { timeout: 10000 });
+  private async runAppleScript(script: string, signal?: AbortSignal): Promise<void> {
+    await execFileAsync('osascript', ['-e', script], { timeout: 10000, signal });
   }
 
   async execute(action: ComputerAction, display: DisplayInfo, opts: ExecuteOptions): Promise<void> {
@@ -57,9 +51,8 @@ export class MacOSInputDriver implements InputDriver {
         await this.runJxa(`
           ObjC.import('ApplicationServices');
           const pt = $.CGPointMake(${x}, ${y});
-          const ev = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft);
-          $.CGEventPost($.kCGHIDEventTap, ev);
-        `);
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
+        `, opts.signal);
         break;
       }
       case 'click':
@@ -76,8 +69,7 @@ export class MacOSInputDriver implements InputDriver {
         await this.runJxa(`
           ObjC.import('ApplicationServices');
           const pt = $.CGPointMake(${x}, ${y});
-          const mv = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft);
-          $.CGEventPost($.kCGHIDEventTap, mv);
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
           delay(0.02);
           for (let c = 1; c <= ${clicks}; c++) {
             const d = $.CGEventCreateMouseEvent(null, ${down}, pt, ${btn});
@@ -89,7 +81,7 @@ export class MacOSInputDriver implements InputDriver {
             $.CGEventPost($.kCGHIDEventTap, u);
             if (c < ${clicks}) delay(0.05);
           }
-        `);
+        `, opts.signal);
         break;
       }
       case 'drag': {
@@ -102,68 +94,94 @@ export class MacOSInputDriver implements InputDriver {
           const p0 = $.CGPointMake(${start.x}, ${start.y});
           const p1 = $.CGPointMake(${end.x}, ${end.y});
           $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p0, $.kCGMouseButtonLeft));
-          for (let i = 1; i <= ${steps}; i++) {
-            const p = $.CGPointMake(p0.x + (p1.x - p0.x) * i / ${steps}, p0.y + (p1.y - p0.y) * i / ${steps});
-            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDragged, p, $.kCGMouseButtonLeft));
-            delay(${stepDelaySec});
+          try {
+            for (let i = 1; i <= ${steps}; i++) {
+              const p = $.CGPointMake(p0.x + (p1.x - p0.x) * i / ${steps}, p0.y + (p1.y - p0.y) * i / ${steps});
+              $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDragged, p, $.kCGMouseButtonLeft));
+              delay(${stepDelaySec});
+            }
+          } finally {
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p1, $.kCGMouseButtonLeft));
           }
-          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p1, $.kCGMouseButtonLeft));
-        `);
+        `, opts.signal);
         break;
       }
       case 'scroll': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
-        const dy = Math.round(-(action.dy ?? 0));
-        const dx = Math.round(-(action.dx ?? 0));
+        const rawDy = -(action.dy ?? 0);
+        const rawDx = -(action.dx ?? 0);
+        const dy = rawDy === 0 ? 0 : rawDy > 0 ? Math.max(1, finiteInt(rawDy)) : Math.min(-1, finiteInt(rawDy));
+        const dx = rawDx === 0 ? 0 : rawDx > 0 ? Math.max(1, finiteInt(rawDx)) : Math.min(-1, finiteInt(rawDx));
         await this.runJxa(`
           ObjC.import('ApplicationServices');
           const pt = $.CGPointMake(${x}, ${y});
           $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
           const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, ${dy}, ${dx});
           $.CGEventPost($.kCGHIDEventTap, ev);
-        `);
+        `, opts.signal);
         break;
       }
       case 'type_text': {
-        const escaped = (action.text ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        await this.runAppleScript(`tell application "System Events" to keystroke "${escaped}"`);
+        const text = action.text ?? '';
+        if (!text) break;
+        const b64 = Buffer.from(text, 'utf8').toString('base64');
+        const delaySec = Math.max(0, opts.typeCharDelayMs / 1000);
+        await this.runJxa(`
+          ObjC.import('Foundation');
+          ObjC.import('ApplicationServices');
+          const data = $.NSData.alloc.initWithBase64EncodedStringOptions('${b64}', 0);
+          const str = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
+          for (const ch of str) {
+            if (ch === '\\n') {
+              const kd = $.CGEventCreateKeyboardEvent(null, 36, true);
+              const ku = $.CGEventCreateKeyboardEvent(null, 36, false);
+              $.CGEventPost($.kCGHIDEventTap, kd);
+              $.CGEventPost($.kCGHIDEventTap, ku);
+            } else {
+              const units = ch.split('').map(c => c.charCodeAt(0));
+              const kd = $.CGEventCreateKeyboardEvent(null, 0, true);
+              $.CGEventKeyboardSetUnicodeString(kd, units.length, units);
+              $.CGEventPost($.kCGHIDEventTap, kd);
+              const ku = $.CGEventCreateKeyboardEvent(null, 0, false);
+              $.CGEventKeyboardSetUnicodeString(ku, units.length, units);
+              $.CGEventPost($.kCGHIDEventTap, ku);
+            }
+            if (${delaySec} > 0) delay(${delaySec});
+          }
+        `, opts.signal);
         break;
       }
       case 'press_key': {
         const code = MAC_KEYCODES[(action.key ?? 'enter').trim().toLowerCase()];
         if (code !== undefined) {
-          await this.runAppleScript(`tell application "System Events" to key code ${code}`);
+          await this.runAppleScript(`tell application "System Events" to key code ${code}`, opts.signal);
         } else {
-          const escaped = (action.key ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          await this.runAppleScript(`tell application "System Events" to keystroke "${escaped}"`);
+          const safe = JSON.stringify(action.key ?? '');
+          await this.runAppleScript(`tell application "System Events" to keystroke ${safe}`, opts.signal);
         }
         break;
       }
       case 'hotkey': {
         const keys = (action.keys ?? []).map((k) => k.trim().toLowerCase());
         const modMap: Record<string, string> = {
-          cmd: 'command down',
-          command: 'command down',
-          meta: 'command down',
-          ctrl: 'control down',
-          control: 'control down',
-          alt: 'option down',
-          option: 'option down',
+          cmd: 'command down', command: 'command down', meta: 'command down', super: 'command down', win: 'command down',
+          ctrl: 'control down', control: 'control down',
+          alt: 'option down', option: 'option down',
           shift: 'shift down',
         };
         const mods: string[] = [];
         let mainKey = '';
         for (const k of keys) {
           if (modMap[k]) mods.push(modMap[k]);
-          else mainKey = k;
+          else if (!mainKey) mainKey = k;
         }
         const usingClause = mods.length > 0 ? ` using {${mods.join(', ')}}` : '';
         const code = MAC_KEYCODES[mainKey];
-        if (code !== undefined && mainKey.length > 1) {
-          await this.runAppleScript(`tell application "System Events" to key code ${code}${usingClause}`);
+        if (code !== undefined) {
+          await this.runAppleScript(`tell application "System Events" to key code ${code}${usingClause}`, opts.signal);
         } else if (mainKey) {
-          const escaped = mainKey.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          await this.runAppleScript(`tell application "System Events" to keystroke "${escaped}"${usingClause}`);
+          const safe = JSON.stringify(mainKey);
+          await this.runAppleScript(`tell application "System Events" to keystroke ${safe}${usingClause}`, opts.signal);
         }
         break;
       }

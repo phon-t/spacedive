@@ -4,6 +4,7 @@ import type {
   ConfirmDecision,
   ModelSpeed,
   ProviderProfile,
+  ReplyMode,
   SessionMode,
   SessionSnapshot,
   SpaceDiveAPI,
@@ -17,7 +18,9 @@ const api: SpaceDiveAPI = {
   testProvider: (profile: ProviderProfile) => ipcRenderer.invoke('sd:test-provider', profile),
   listDisplays: () => ipcRenderer.invoke('sd:list-displays'),
   getPermissions: () => ipcRenderer.invoke('sd:get-permissions'),
-  openPermissionSettings: (target) => ipcRenderer.invoke('sd:open-permission-settings', target),
+  openPermissionSettings: (target: 'screen' | 'accessibility' | 'mic') =>
+    ipcRenderer.invoke('sd:open-permission-settings', target),
+  openExternal: (url: string) => ipcRenderer.invoke('sd:open-external', url),
 
   startSession: () => ipcRenderer.invoke('sd:start-session'),
   stopSession: (reason?: string) => ipcRenderer.invoke('sd:stop-session', reason),
@@ -25,6 +28,7 @@ const api: SpaceDiveAPI = {
   interrupt: (reason?: string) => ipcRenderer.invoke('sd:interrupt', reason),
   setMode: (mode: SessionMode) => ipcRenderer.invoke('sd:set-mode', mode),
   setInputMode: (mode: 'voice' | 'text') => ipcRenderer.invoke('sd:set-input-mode', mode),
+  setReplyMode: (mode: ReplyMode) => ipcRenderer.invoke('sd:set-reply-mode', mode),
   setMuted: (muted: boolean) => ipcRenderer.invoke('sd:set-muted', muted),
   setSpeeds: (patch: { actionSpeed?: ActionSpeed; modelSpeed?: ModelSpeed }) => ipcRenderer.invoke('sd:set-speeds', patch),
   resolveConfirmation: (id: string, decision: ConfirmDecision) => ipcRenderer.invoke('sd:resolve-confirm', id, decision),
@@ -33,7 +37,8 @@ const api: SpaceDiveAPI = {
   clearAnnotations: () => ipcRenderer.invoke('sd:clear-annotations'),
   setOverlayInteractive: (interactive: boolean) => ipcRenderer.invoke('sd:overlay-interactive', interactive),
 
-  sendAudioChunk: (pcm16Base64: string) => ipcRenderer.invoke('sd:send-audio-chunk', pcm16Base64),
+  sendAudioChunk: (pcm16Base64: string, sampleRate?: number) =>
+    ipcRenderer.invoke('sd:send-audio-chunk', pcm16Base64, sampleRate),
   commitAudio: () => ipcRenderer.invoke('sd:commit-audio'),
 
   addMemory: (text: string) => ipcRenderer.invoke('sd:add-memory', text),
@@ -43,6 +48,7 @@ const api: SpaceDiveAPI = {
   openSettings: () => ipcRenderer.invoke('sd:open-settings'),
   hideHud: () => ipcRenderer.invoke('sd:hide-hud'),
   setHudExpanded: (expanded: boolean) => ipcRenderer.invoke('sd:set-hud-expanded', expanded),
+  setHudHeight: (heightPx: number) => ipcRenderer.invoke('sd:set-hud-height', heightPx),
 
   onSnapshot: (cb: (snapshot: SessionSnapshot) => void) => {
     const listener = (_: unknown, snap: SessionSnapshot) => cb(snap);
@@ -63,6 +69,11 @@ const api: SpaceDiveAPI = {
     const listener = (_: unknown, text: string) => cb(text);
     ipcRenderer.on('sd:speak-text', listener);
     return () => ipcRenderer.removeListener('sd:speak-text', listener);
+  },
+  onStopAudio: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('sd:stop-audio', listener);
+    return () => ipcRenderer.removeListener('sd:stop-audio', listener);
   },
   onTriggerEscape: (cb: () => void) => {
     const listener = () => cb();
