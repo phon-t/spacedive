@@ -489,6 +489,40 @@ export function SettingsApp() {
                     />
                     <span>Model supports vision (send live screen frames)</span>
                   </label>
+
+                  <label className="st-field">
+                    <span>Input price ($ / 1M tokens, optional)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      placeholder="Leave blank if unknown, 0 for free"
+                      value={selectedProvider.inputPricePer1M ?? ''}
+                      onChange={(e) =>
+                        updateProvider(selectedProvider.id, {
+                          inputPricePer1M:
+                            e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="st-field">
+                    <span>Output price ($ / 1M tokens, optional)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      placeholder="Leave blank if unknown, 0 for free"
+                      value={selectedProvider.outputPricePer1M ?? ''}
+                      onChange={(e) =>
+                        updateProvider(selectedProvider.id, {
+                          outputPricePer1M:
+                            e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                        })
+                      }
+                    />
+                  </label>
                 </div>
               </div>
             </div>
@@ -719,7 +753,7 @@ export function SettingsApp() {
                     })
                   }
                 />
-                <span>Human input priority (auto-pause when you physically move the mouse)</span>
+                <span>Human input priority (off by default — pause if you physically move the mouse)</span>
               </label>
 
               <div className="st-form-grid" style={{ maxWidth: 520, marginTop: 6 }}>

@@ -242,6 +242,10 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
             }>;
           };
         }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+        };
       }>(res);
 
       const choice = data.choices?.[0];
@@ -282,7 +286,12 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         text = 'Response hit the output token limit before acting. Try Default model speed or retry.';
       }
 
-      return { text: text.trim(), toolCalls, rawAssistant: choiceMsg };
+      const usage =
+        typeof data.usage?.prompt_tokens === 'number' && typeof data.usage?.completion_tokens === 'number'
+          ? { inputTokens: data.usage.prompt_tokens, outputTokens: data.usage.completion_tokens }
+          : undefined;
+
+      return { text: text.trim(), toolCalls, rawAssistant: choiceMsg, usage };
     } finally {
       timeout.cleanup();
     }

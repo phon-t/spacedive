@@ -23,6 +23,7 @@ const api: SpaceDiveAPI = {
   openExternal: (url: string) => ipcRenderer.invoke('sd:open-external', url),
 
   startSession: () => ipcRenderer.invoke('sd:start-session'),
+  newSession: () => ipcRenderer.invoke('sd:new-session'),
   stopSession: (reason?: string) => ipcRenderer.invoke('sd:stop-session', reason),
   sendUserText: (text: string, source?: 'text' | 'voice') => ipcRenderer.invoke('sd:send-user-text', text, source),
   interrupt: (reason?: string) => ipcRenderer.invoke('sd:interrupt', reason),

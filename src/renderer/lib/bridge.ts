@@ -147,6 +147,10 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       elapsedSec,
       lastLatencyMs,
       estimatedCostUsd,
+      costKnown: true,
+      costIsFree: false,
+      visionEnabled: provider.supportsVision,
+      dryRun: Boolean(settings.dryRun),
       skippedFrames,
       overlayStyle: { ...settings.overlayStyle },
       pendingConfirmation,
@@ -275,6 +279,21 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       statusLine = state === 'listening' ? 'Listening live — speak or type' : 'Ready';
       emit();
     },
+    newSession: async () => {
+      clearTimers();
+      startedAt = 0;
+      stepCount = 0;
+      estimatedCostUsd = 0;
+      lastLatencyMs = 0;
+      pendingConfirmation = undefined;
+      annotations = [];
+      transcript = [];
+      timeline = [];
+      cursor = { visible: false, x: 0.5, y: 0.5, mode: settings.mode };
+      state = 'idle';
+      statusLine = 'Ready';
+      emit();
+    },
     stopSession: async (reason = 'Stopped') => {
       clearTimers();
       state = 'idle';
@@ -376,6 +395,9 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
             return;
           case '/settings':
             void api.openSettings();
+            return;
+          case '/new':
+            void api.newSession();
             return;
           case '/stop':
             void api.interrupt('Stopped by /stop');

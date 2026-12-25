@@ -17,6 +17,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   { command: '/remember', usage: '/remember <preference>', description: 'Save a user preference', category: 'session' },
   { command: '/export', usage: '/export', description: 'Export Markdown audit report', category: 'session' },
   { command: '/settings', usage: '/settings', description: 'Open Providers & Settings', category: 'session' },
+  { command: '/new', usage: '/new', description: 'Start a fresh session & clear context', category: 'session' },
   { command: '/stop', usage: '/stop', description: 'Interrupt active task', category: 'session' },
 ];
 

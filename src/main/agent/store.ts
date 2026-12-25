@@ -1,7 +1,12 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DEFAULT_PROVIDERS, DEFAULT_SETTINGS } from '../../shared/defaults';
-import type { MemoryItem, ProviderProfile, SpaceDiveSettings } from '../../shared/types';
+import type {
+  MemoryItem,
+  PersistedSession,
+  ProviderProfile,
+  SpaceDiveSettings,
+} from '../../shared/types';
 
 interface PersistedShape {
   settings: Partial<SpaceDiveSettings>;
@@ -30,11 +35,13 @@ const ENV_KEY_MAP: Record<string, string> = {
  */
 export class SpaceDiveStore {
   private readonly filePath: string;
+  private readonly sessionFilePath: string;
   private settings: SpaceDiveSettings;
   private memory: MemoryItem[] = [];
 
   constructor(userDataDir: string) {
     this.filePath = join(userDataDir, 'spacedive-config.json');
+    this.sessionFilePath = join(userDataDir, 'spacedive-session.json');
     this.settings = structuredClone(DEFAULT_SETTINGS);
     this.load();
   }
@@ -59,10 +66,15 @@ export class SpaceDiveStore {
           ...userP,
           apiKey: typeof userP.apiKey === 'string' ? userP.apiKey : '',
           apiKeyFromEnv: false,
-          // Always pick up docs/hints and companion models from latest defaults if missing.
+          supportsVision: typeof userP.supportsVision === 'boolean' ? userP.supportsVision : def.supportsVision,
+          // Always pick up docs/hints, companion models, and local $0 pricing if missing.
           docsUrl: userP.docsUrl || def.docsUrl,
           setupHint: def.setupHint,
           companionModel: userP.companionModel || def.companionModel,
+          inputPricePer1M:
+            typeof userP.inputPricePer1M === 'number' ? userP.inputPricePer1M : def.inputPricePer1M,
+          outputPricePer1M:
+            typeof userP.outputPricePer1M === 'number' ? userP.outputPricePer1M : def.outputPricePer1M,
         });
         byId.delete(userP.id);
       } else {
@@ -70,6 +82,7 @@ export class SpaceDiveStore {
           ...userP,
           apiKey: typeof userP.apiKey === 'string' ? userP.apiKey : '',
           apiKeyFromEnv: false,
+          supportsVision: typeof userP.supportsVision === 'boolean' ? userP.supportsVision : true,
         });
       }
     }
@@ -254,5 +267,60 @@ export class SpaceDiveStore {
     this.memory = [];
     this.save();
     return [];
+  }
+
+  /** Restores transcript, timeline, and step counters across restarts (never screenshots/audio). */
+  loadSession(): PersistedSession | null {
+    try {
+      if (!existsSync(this.sessionFilePath)) return null;
+      const parsed = JSON.parse(readFileSync(this.sessionFilePath, 'utf8')) as Partial<PersistedSession>;
+      if (!parsed || typeof parsed.sessionId !== 'string') return null;
+      return {
+        sessionId: parsed.sessionId,
+        sessionStartedAt: typeof parsed.sessionStartedAt === 'number' ? parsed.sessionStartedAt : 0,
+        stepCount: typeof parsed.stepCount === 'number' ? parsed.stepCount : 0,
+        estimatedCostUsd: typeof parsed.estimatedCostUsd === 'number' ? parsed.estimatedCostUsd : 0,
+        costKnown: Boolean(parsed.costKnown),
+        costIsFree: Boolean(parsed.costIsFree),
+        lastLatencyMs: typeof parsed.lastLatencyMs === 'number' ? parsed.lastLatencyMs : undefined,
+        transcript: Array.isArray(parsed.transcript) ? parsed.transcript.slice(-200) : [],
+        timeline: Array.isArray(parsed.timeline) ? parsed.timeline.slice(-100) : [],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  saveSession(session: PersistedSession): void {
+    try {
+      mkdirSync(dirname(this.sessionFilePath), { recursive: true });
+      const tmp = `${this.sessionFilePath}.tmp`;
+      writeFileSync(
+        tmp,
+        JSON.stringify(
+          {
+            ...session,
+            transcript: session.transcript.slice(-200),
+            timeline: session.timeline.slice(-100),
+          },
+          null,
+          2,
+        ),
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      renameSync(tmp, this.sessionFilePath);
+    } catch {
+      // Ignore write errors in read-only environments
+    }
+  }
+
+  clearSession(): void {
+    try {
+      if (existsSync(this.sessionFilePath)) {
+        writeFileSync(this.sessionFilePath, JSON.stringify({}), { encoding: 'utf8', mode: 0o600 });
+      }
+    } catch {
+      // Ignore write errors
+    }
   }
 }

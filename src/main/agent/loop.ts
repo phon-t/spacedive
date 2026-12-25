@@ -18,6 +18,7 @@ import type {
   ModelSpeed,
   OverlayAnnotation,
   PendingConfirmation,
+  PersistedSession,
   ProviderProfile,
   ReplyMode,
   RiskCategory,
@@ -31,7 +32,7 @@ import type {
   TranscriptEntry,
 } from '../../shared/types';
 import type { ActionExecutor } from '../input/executor';
-import type { AgentTurnMessage, TurnModelAdapter } from '../providers/base';
+import { calculateTurnCost, type AgentTurnMessage, type TurnModelAdapter } from '../providers/base';
 import {
   createRealtimeSession,
   createTurnAdapter,
@@ -46,6 +47,9 @@ export interface AgentLoopDeps {
   updateSettings: (patch: Partial<SpaceDiveSettings>) => SpaceDiveSettings;
   getMemory: () => MemoryItem[];
   addMemory?: (text: string) => MemoryItem[];
+  loadSession?: () => PersistedSession | null;
+  saveSession?: (session: PersistedSession) => void;
+  clearSession?: () => void;
   captureFrame: (displayId: string | undefined, modelSpeed: ModelSpeed) => Promise<CaptureFrame>;
   resolveDisplay: (displayId?: string) => DisplayInfo;
   executor: ActionExecutor;
@@ -59,7 +63,7 @@ export interface AgentLoopDeps {
 }
 
 export class AgentLoop {
-  private sessionId = randomUUID();
+  private sessionId: string = randomUUID();
   private state: SessionState = 'idle';
   private inputMode: 'voice' | 'text' = 'text';
   private muted = false;
@@ -68,6 +72,9 @@ export class AgentLoop {
   private sessionStartedAt = 0;
   private lastLatencyMs?: number;
   private estimatedCostUsd = 0;
+  private costKnown = false;
+  private costIsFree = false;
+  private taskEnded = true;
   private statusLine = 'Ready';
   private lastError?: string;
   private failedHotkeys: string[] = [];
@@ -92,10 +99,27 @@ export class AgentLoop {
   private realtimeQueue: Promise<void> = Promise.resolve();
   private frameTimer?: ReturnType<typeof setInterval>;
   private elapsedTimer?: ReturnType<typeof setInterval>;
+  private persistTimer?: ReturnType<typeof setTimeout>;
   private activeRun = false;
   private queuedSteering?: { text: string; source: 'text' | 'voice' };
 
-  constructor(private readonly deps: AgentLoopDeps) {}
+  constructor(private readonly deps: AgentLoopDeps) {
+    const saved = this.deps.loadSession?.();
+    if (saved) {
+      this.sessionId = saved.sessionId || randomUUID();
+      this.sessionStartedAt = saved.sessionStartedAt || 0;
+      this.stepCount = saved.stepCount || 0;
+      this.estimatedCostUsd = saved.estimatedCostUsd || 0;
+      this.costKnown = Boolean(saved.costKnown);
+      this.costIsFree = Boolean(saved.costIsFree);
+      this.lastLatencyMs = saved.lastLatencyMs;
+      this.transcript = saved.transcript ?? [];
+      this.timeline = saved.timeline ?? [];
+      // Keep LLM context clean on launch so earlier failed tasks never bleed in.
+      this.messages = [];
+      this.taskEnded = true;
+    }
+  }
 
   private getActiveProvider(): ProviderProfile {
     const settings = this.deps.getSettings();
@@ -169,6 +193,10 @@ export class AgentLoop {
       elapsedSec,
       lastLatencyMs: this.lastLatencyMs,
       estimatedCostUsd: this.estimatedCostUsd,
+      costKnown: this.costKnown,
+      costIsFree: this.costIsFree,
+      visionEnabled: provider.supportsVision,
+      dryRun: Boolean(settings.dryRun),
       skippedFrames: this.frameDiff.skippedCount,
       overlayStyle: { ...settings.overlayStyle },
       lastError: this.lastError,
@@ -186,8 +214,27 @@ export class AgentLoop {
     };
   }
 
+  private schedulePersist(): void {
+    if (!this.deps.saveSession || this.sessionStartedAt === 0) return;
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.deps.saveSession?.({
+        sessionId: this.sessionId,
+        sessionStartedAt: this.sessionStartedAt,
+        stepCount: this.stepCount,
+        estimatedCostUsd: this.estimatedCostUsd,
+        costKnown: this.costKnown,
+        costIsFree: this.costIsFree,
+        lastLatencyMs: this.lastLatencyMs,
+        transcript: this.transcript,
+        timeline: this.timeline,
+      });
+    }, 250);
+  }
+
   private emit(): void {
     this.deps.onSnapshot(this.getSnapshot());
+    this.schedulePersist();
   }
 
   private addTranscript(
@@ -282,6 +329,8 @@ export class AgentLoop {
       this.timeline = [];
       this.stepCount = 0;
       this.estimatedCostUsd = 0;
+      this.costKnown = false;
+      this.costIsFree = false;
       this.lastLatencyMs = undefined;
       this.budgetWarning = undefined;
       this.lastError = undefined;
@@ -576,12 +625,50 @@ export class AgentLoop {
         this.emit();
         return true;
       }
+      case '/new':
+        this.newSession();
+        return true;
       case '/stop':
         this.interrupt('Stopped via /stop');
         return true;
       default:
         return false;
     }
+  }
+
+  newSession(): void {
+    this.abortController?.abort();
+    this.abortController = null;
+    this.queuedSteering = undefined;
+    this.clearPendingConfirm('deny');
+    this.disconnectRealtime();
+    this.deps.onStopAudio?.();
+    this.sessionId = randomUUID();
+    this.sessionStartedAt = 0;
+    this.stepCount = 0;
+    this.estimatedCostUsd = 0;
+    this.costKnown = false;
+    this.costIsFree = false;
+    this.lastLatencyMs = undefined;
+    this.budgetWarning = undefined;
+    this.lastError = undefined;
+    this.messages = [];
+    this.transcript = [];
+    this.timeline = [];
+    this.annotations = [];
+    this.sessionAllowedCategories.clear();
+    this.frameDiff.reset();
+    this.deps.executor.resetCursorBaseline();
+    this.deps.onOverlayResetInteractive?.();
+    this.taskEnded = true;
+    this.state = 'idle';
+    this.statusLine = 'Ready';
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+    this.deps.clearSession?.();
+    this.emit();
   }
 
   async sendUserText(text: string, source: 'text' | 'voice' = 'text'): Promise<void> {
@@ -597,9 +684,9 @@ export class AgentLoop {
 
     this.ensureSessionStarted();
     this.lastError = undefined;
-    this.addTranscript('user', clean, { source });
 
     if (this.realtime) {
+      this.addTranscript('user', clean, { source });
       this.realtime.sendText(clean);
       this.state = 'thinking';
       this.statusLine = 'Steering live session…';
@@ -608,6 +695,8 @@ export class AgentLoop {
     }
 
     if (this.activeRun) {
+      // Mid-task steering: inject immediately and abort the current turn so SpaceDive redirects cleanly.
+      this.addTranscript('user', clean, { source });
       this.queuedSteering = { text: clean, source };
       this.abortController?.abort();
       this.clearPendingConfirm('deny');
@@ -616,6 +705,13 @@ export class AgentLoop {
       return;
     }
 
+    // Start fresh LLM context after a finished, denied, aborted, or failed task to prevent context bleed.
+    if (this.taskEnded) {
+      this.messages = [];
+      this.taskEnded = false;
+    }
+
+    this.addTranscript('user', clean, { source });
     await this.runTurnLoop(clean, source);
   }
 
@@ -720,7 +816,19 @@ export class AgentLoop {
 
           const turnMs = Date.now() - t0;
           this.lastLatencyMs = turnMs;
-          this.estimatedCostUsd += currentSettings.modelSpeed === 'fastest' ? 0.0006 : 0.002;
+          const costProfile =
+            usedProviderKind === adapter.profile.kind
+              ? provider
+              : this.getFallbackProvider(provider.id) ?? provider;
+          const turnCost = calculateTurnCost(costProfile, activeModelLabel, resp.usage);
+          if (turnCost.known) {
+            this.costKnown = true;
+            this.costIsFree = turnCost.isFree && this.estimatedCostUsd === 0;
+            this.estimatedCostUsd += turnCost.costUsd;
+          } else {
+            this.costKnown = false;
+            this.costIsFree = false;
+          }
           this.pushTimeline(
             'plan',
             resp.toolCalls.length > 0
@@ -785,12 +893,14 @@ export class AgentLoop {
               }
               if (call.name === 'finish') {
                 finished = true;
+                this.taskEnded = true;
                 this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
                 this.statusLine = String(call.args.summary ?? 'Task complete');
                 break;
               }
               if ((this.state as SessionState) === 'paused') {
                 finished = true;
+                this.taskEnded = true;
                 break;
               }
             }
@@ -820,6 +930,7 @@ export class AgentLoop {
           this.queuedSteering = undefined;
           promptText = next.text;
           promptSource = next.source;
+          this.taskEnded = false;
         }
       }
     } catch (err) {
@@ -832,11 +943,13 @@ export class AgentLoop {
         return;
       }
       if (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted')) {
+        this.taskEnded = true;
         if (this.state === 'thinking' || this.state === 'acting') {
           this.state = 'paused';
           this.statusLine = 'Paused';
         }
       } else {
+        this.taskEnded = true;
         const msg = err instanceof Error ? err.message : String(err);
         this.lastError = msg;
         this.state = 'error';

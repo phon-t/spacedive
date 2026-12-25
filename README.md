@@ -7,9 +7,20 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 ---
 ## Download
 
-**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.3.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
+**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.4.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
 
-First run: open **Settings → Providers & APIs** and paste an API key (OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama/LM Studio endpoint). No key is bundled.
+> **Windows SmartScreen notice:** The portable `.exe` is currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch it, click **More info → Run anyway**. You can verify file integrity against `SHA256SUMS.txt` on the release page:
+>
+> ```powershell
+> Get-FileHash .\SpaceDive-0.1.4.exe -Algorithm SHA256
+> ```
+>
+> Maintainers can enable automatic Authenticode signing by setting `CSC_LINK` and `CSC_KEY_PASSWORD` secrets in GitHub Actions.
+
+First run: open **Settings → Providers** and paste an API key (OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama/LM Studio endpoint). No key is bundled.
+
+### Architecture Note (Screen Capture)
+SpaceDive currently captures screenshots per step with `FrameDiffDetector` (skipping unchanged frames to minimize latency and token cost) rather than streaming a continuous live video feed for REST providers. Live WebSocket/audio streaming is supported on OpenAI Realtime (`gpt-realtime-2.1`) and Gemini Live (`gemini-live-1`). Continuous video-feed reactions for REST models are tracked as a future enhancement.
 
 ## Features
 

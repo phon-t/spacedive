@@ -136,6 +136,10 @@ export class GeminiAdapter implements TurnModelAdapter {
             }>;
           };
         }>;
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+        };
       }>(res);
 
       if (data.promptFeedback?.blockReason) {
@@ -162,7 +166,16 @@ export class GeminiAdapter implements TurnModelAdapter {
         text = 'Gemini returned a malformed tool call. Please rephrase or retry.';
       }
 
-      return { text, toolCalls, rawAssistant: parts };
+      const usage =
+        typeof data.usageMetadata?.promptTokenCount === 'number' &&
+        typeof data.usageMetadata?.candidatesTokenCount === 'number'
+          ? {
+              inputTokens: data.usageMetadata.promptTokenCount,
+              outputTokens: data.usageMetadata.candidatesTokenCount,
+            }
+          : undefined;
+
+      return { text, toolCalls, rawAssistant: parts, usage };
     } finally {
       timeout.cleanup();
     }

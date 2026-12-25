@@ -456,6 +456,11 @@
   color: var(--status-danger);
 }
 
+.sd-compact-status.state-warn {
+  border-color: var(--status-warn-border);
+  color: var(--status-warn);
+}
+
 .sd-compact-status button {
   font-size: 11.5px;
   font-weight: 500;

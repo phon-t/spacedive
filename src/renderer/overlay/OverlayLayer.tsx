@@ -304,25 +304,30 @@ export function OverlayLayer({
 
       {cursor.visible && (
         <div
-          className={`sd-ai-cursor ${cursor.clicking ? 'clicking' : ''} ${cursor.mode === 'teach' ? 'teach' : ''}`}
+          className={`sd-ai-cursor ${cursor.clicking ? 'clicking' : ''} ${cursor.mode === 'teach' ? 'teach' : ''} ${cursor.simulated ? 'simulated' : ''}`}
           style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
         >
           <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
             <path
               d="M2.5 2L17.5 11.2L10.3 12.6L7.2 19.5L2.5 2Z"
-              fill={cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5'}
-              stroke="#0b0f14"
-              strokeWidth="1.6"
+              fill={cursor.simulated ? 'rgba(244, 244, 245, 0.25)' : cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5'}
+              stroke={cursor.simulated ? '#f4f4f5' : '#0b0f14'}
+              strokeWidth="1.5"
+              strokeDasharray={cursor.simulated ? '3 2' : undefined}
               strokeLinejoin="round"
             />
           </svg>
           {cursor.clicking && (
             <span
               className="sd-click-ripple"
-              style={{ borderColor: cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5' }}
+              style={{ borderColor: cursor.simulated ? 'rgba(244, 244, 245, 0.5)' : cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5' }}
             />
           )}
-          {cursor.label && <span className="sd-cursor-pill">{cursor.label}</span>}
+          {(cursor.label || cursor.simulated) && (
+            <span className={`sd-cursor-pill ${cursor.simulated ? 'simulated' : ''}`}>
+              {cursor.label || 'Simulated'}
+            </span>
+          )}
         </div>
       )}
     </div>

@@ -14,6 +14,7 @@ export interface ExecutorHooks {
     label?: string;
     clicking?: boolean;
     dragging?: boolean;
+    simulated?: boolean;
   }) => void;
   getPhysicalCursor?: () => { x: number; y: number } | null;
   onHumanTakeover?: (deltaPx: number) => void;
@@ -134,6 +135,8 @@ export class ActionExecutor {
       }
     }
 
+    const isSimulated = driver.name === 'mock-simulator';
+
     if (isPointerAction) {
       const targetX = action.x!;
       const targetY = action.y!;
@@ -151,9 +154,10 @@ export class ActionExecutor {
           visible: true,
           x: ix,
           y: iy,
-          label: action.label,
+          label: isSimulated ? `Simulated · ${action.label ?? action.type}` : action.label,
           clicking: false,
           dragging: action.type === 'drag',
+          simulated: isSimulated,
         });
         if (steps > 1) {
           await sleepAbortable(Math.round(profile.cursorGlideMs / steps), options.signal);
@@ -166,8 +170,9 @@ export class ActionExecutor {
           visible: true,
           x: targetX,
           y: targetY,
-          label: action.label,
+          label: isSimulated ? `Simulated · ${action.label ?? action.type}` : action.label,
           clicking: true,
+          simulated: isSimulated,
         });
       }
     }
@@ -188,7 +193,7 @@ export class ActionExecutor {
       this.lastX = finalX;
       this.lastY = finalY;
 
-      if (driver.name !== 'mock-simulator') {
+      if (!isSimulated) {
         const actualCursor = this.hooks.getPhysicalCursor?.();
         this.lastPlacedPx = actualCursor ?? normToDisplayPx(finalX, finalY, display);
         this.lastPlacedAt = Date.now();
@@ -203,9 +208,10 @@ export class ActionExecutor {
         visible: true,
         x: this.lastX,
         y: this.lastY,
-        label: undefined,
+        label: isSimulated ? 'Simulated' : undefined,
         clicking: false,
         dragging: false,
+        simulated: isSimulated,
       });
       this.scheduleCursorHide();
     }

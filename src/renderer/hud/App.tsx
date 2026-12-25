@@ -17,6 +17,7 @@ import {
   MicOff,
   Palette,
   Play,
+  RotateCcw,
   Settings,
   Square,
   Volume2,
@@ -244,11 +245,16 @@ export function HudApp() {
 
   const exportSessionReport = () => {
     if (!snap) return;
+    const costLabel = snap.costIsFree
+      ? '$0.00 (free)'
+      : snap.costKnown
+        ? `$${(snap.estimatedCostUsd ?? 0).toFixed(4)}`
+        : 'unknown (set pricing in Settings)';
     const md = [
       `# SpaceDive Session Report`,
       `- **Provider:** ${snap.activeProviderName} (\`${snap.activeModel}\`)`,
       `- **Steps:** ${snap.stepCount} · **Elapsed:** ${formatElapsed(snap.elapsedSec)}`,
-      `- **Estimated Cost:** $${(snap.estimatedCostUsd ?? 0).toFixed(4)}`,
+      `- **Estimated Cost:** ${costLabel}`,
       '',
       '## Transcript',
       ...snap.transcript.map((t) => `- **[${t.role}]** ${t.text}`),
@@ -531,6 +537,23 @@ export function HudApp() {
         </div>
       )}
 
+      {/* Loud warning if active provider has vision disabled */}
+      {snap.visionEnabled === false && (
+        <div className="sd-compact-status state-warn" role="alert">
+          <span>Vision is off — SpaceDive cannot see your screen</span>
+          <button type="button" onClick={() => void spaceDive.openSettings()}>
+            Enable in Settings
+          </button>
+        </div>
+      )}
+
+      {/* Subtle indicator when dry-run / simulated cursor is active */}
+      {snap.dryRun && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
+        <div className="sd-compact-status">
+          <span>Dry-run mode — cursor &amp; clicks are simulated</span>
+        </div>
+      )}
+
       {/* Single-line subtle reply/status toast when collapsed */}
       {!expanded && !snap.pendingConfirmation && slashSuggestions.length === 0 && snap.statusLine !== 'Ready' && (
         <div className={`sd-compact-status state-${snap.state}`}>
@@ -678,6 +701,15 @@ export function HudApp() {
               <button
                 type="button"
                 className="sd-icon-btn sm"
+                onClick={() => void spaceDive.newSession()}
+                title="New session (clear context & history)"
+                aria-label="New session"
+              >
+                <RotateCcw size={12} />
+              </button>
+              <button
+                type="button"
+                className="sd-icon-btn sm"
                 onClick={exportSessionReport}
                 title="Export Markdown session report"
                 aria-label="Export session report"
@@ -712,7 +744,13 @@ export function HudApp() {
               {snap.activeProviderName.split(' ')[0]} · <span className="mono">{snap.activeModel}</span>
             </span>
             <span className="mono sd-meta-stats">
-              {snap.lastLatencyMs ?? 0}ms · ${(snap.estimatedCostUsd ?? 0).toFixed(4)} · {snap.stepCount} steps
+              {snap.lastLatencyMs ?? 0}ms ·{' '}
+              {snap.costIsFree
+                ? '$0.00'
+                : snap.costKnown
+                  ? `$${(snap.estimatedCostUsd ?? 0).toFixed(4)}`
+                  : '—'}{' '}
+              · {snap.stepCount} steps
             </span>
           </div>
         </div>

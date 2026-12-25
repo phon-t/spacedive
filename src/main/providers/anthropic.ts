@@ -146,6 +146,10 @@ export class AnthropicAdapter implements TurnModelAdapter {
           name?: string;
           input?: Record<string, unknown>;
         }>;
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+        };
       }>(res);
 
       const textParts: string[] = [];
@@ -166,7 +170,12 @@ export class AnthropicAdapter implements TurnModelAdapter {
         text = 'Response hit token limit before finishing. Try again or use Default speed.';
       }
 
-      return { text, toolCalls, rawAssistant: data.content };
+      const usage =
+        typeof data.usage?.input_tokens === 'number' && typeof data.usage?.output_tokens === 'number'
+          ? { inputTokens: data.usage.input_tokens, outputTokens: data.usage.output_tokens }
+          : undefined;
+
+      return { text, toolCalls, rawAssistant: data.content, usage };
     } finally {
       timeout.cleanup();
     }

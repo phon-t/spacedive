@@ -77,6 +77,9 @@ if (!singleLock) {
       },
       getMemory: () => store.getMemory(),
       addMemory: (text) => store.addMemory(text),
+      loadSession: () => store.loadSession(),
+      saveSession: (session) => store.saveSession(session),
+      clearSession: () => store.clearSession(),
       captureFrame: (displayId, modelSpeed) => captureScreenFrame({ displayId, modelSpeed }),
       resolveDisplay,
       executor,
@@ -216,6 +219,7 @@ if (!singleLock) {
     });
 
     ipcMain.handle('sd:start-session', () => loop.startSession());
+    ipcMain.handle('sd:new-session', () => loop.newSession());
     ipcMain.handle('sd:stop-session', (_e, reason?: string) => loop.stopSession(reason));
     ipcMain.handle('sd:send-user-text', (_e, text: string, source?: 'text' | 'voice') =>
       loop.sendUserText(text, source),

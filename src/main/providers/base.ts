@@ -27,10 +27,52 @@ export interface AgentTurnRequest {
   signal: AbortSignal;
 }
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
 export interface AgentTurnResponse {
   text: string;
   toolCalls: ToolCall[];
   rawAssistant?: unknown;
+  usage?: TokenUsage;
+}
+
+export interface TurnCostResult {
+  costUsd: number;
+  known: boolean;
+  isFree: boolean;
+}
+
+export function calculateTurnCost(
+  profile: ProviderProfile,
+  model: string,
+  usage?: TokenUsage,
+): TurnCostResult {
+  const inPrice = profile.inputPricePer1M;
+  const outPrice = profile.outputPricePer1M;
+  if (inPrice === 0 && outPrice === 0) {
+    return { costUsd: 0, known: true, isFree: true };
+  }
+  if (isLocalEndpoint(profile.baseUrl) || /:free\b/i.test(model) || /\bfree\b/i.test(model)) {
+    return { costUsd: 0, known: true, isFree: true };
+  }
+  if (
+    typeof inPrice === 'number' &&
+    typeof outPrice === 'number' &&
+    Number.isFinite(inPrice) &&
+    Number.isFinite(outPrice) &&
+    inPrice >= 0 &&
+    outPrice >= 0 &&
+    usage &&
+    Number.isFinite(usage.inputTokens) &&
+    Number.isFinite(usage.outputTokens)
+  ) {
+    const costUsd = (usage.inputTokens / 1_000_000) * inPrice + (usage.outputTokens / 1_000_000) * outPrice;
+    return { costUsd, known: true, isFree: costUsd === 0 };
+  }
+  return { costUsd: 0, known: false, isFree: false };
 }
 
 export interface TurnModelAdapter {

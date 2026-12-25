@@ -53,6 +53,9 @@ export interface ProviderProfile {
   ttsApiKey?: string;
   ttsModel?: string;
   ttsVoice?: string;
+  /** Optional user-configured pricing (USD per 1M tokens). 0 means explicitly free. */
+  inputPricePer1M?: number;
+  outputPricePer1M?: number;
 }
 
 export interface OverlayStyle {
@@ -193,6 +196,7 @@ export interface ActionCursorState {
   label?: string;
   clicking?: boolean;
   dragging?: boolean;
+  simulated?: boolean;
   mode: SessionMode;
 }
 
@@ -274,6 +278,10 @@ export interface SessionSnapshot {
   elapsedSec: number;
   lastLatencyMs?: number;
   estimatedCostUsd?: number;
+  costKnown?: boolean;
+  costIsFree?: boolean;
+  visionEnabled?: boolean;
+  dryRun?: boolean;
   skippedFrames?: number;
   overlayStyle: OverlayStyle;
   lastError?: string;
@@ -286,6 +294,18 @@ export interface SessionSnapshot {
   transcript: TranscriptEntry[];
   timeline?: StepEvent[];
   memory: MemoryItem[];
+}
+
+export interface PersistedSession {
+  sessionId: string;
+  sessionStartedAt: number;
+  stepCount: number;
+  estimatedCostUsd: number;
+  costKnown: boolean;
+  costIsFree: boolean;
+  lastLatencyMs?: number;
+  transcript: TranscriptEntry[];
+  timeline: StepEvent[];
 }
 
 export interface DisplayInfo {
@@ -341,6 +361,7 @@ export interface SpaceDiveAPI {
 
   // Session & steering
   startSession(): Promise<void>;
+  newSession(): Promise<void>;
   stopSession(reason?: string): Promise<void>;
   sendUserText(text: string, source?: 'text' | 'voice'): Promise<void>;
   interrupt(reason?: string): Promise<void>;

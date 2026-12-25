@@ -37,5 +37,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $notes = "SpaceDive $tag — open-source computer-use desktop agent (voice + text, any AI model API).`n`n**Download:** ``SpaceDive-0.1.0.exe`` below is the only file you need — a single portable Windows app, no installer. Just download and run.`n`nFirst run: open Settings -> Providers & APIs and add an API key (OpenAI, Anthropic, Gemini, OpenRouter, or local Ollama/LM Studio). No key is bundled.`n`nWindows 10/11 x64. macOS/Linux can be built from source (see README). SHA256SUMS.txt lets you verify the download."
+          $exeName = "SpaceDive-$($tag.TrimStart('v')).exe"
+          $notes = "SpaceDive $tag — open-source computer-use desktop agent (voice + text, any AI model API).`n`n**Download:** ``$exeName`` below is the only file you need — a single portable Windows app, no installer. If Windows SmartScreen warns about an unsigned app, click **More info → Run anyway** (verify against ``SHA256SUMS.txt``).`n`nFirst run: open Settings -> Providers and add an API key (OpenAI, Anthropic, Gemini, OpenRouter, or local Ollama/LM Studio). No key is bundled.`n`nWindows 10/11 x64. macOS/Linux can be built from source (see README)."
           gh release create $tag release/*.exe release/SHA256SUMS.txt --title "SpaceDive $tag" --notes $notes

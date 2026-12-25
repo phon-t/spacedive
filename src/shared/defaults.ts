@@ -234,6 +234,8 @@ export const DEFAULT_PROVIDERS: ProviderProfile[] = [
     fastestModel: 'qwen3.5:9b',
     supportsVision: true,
     supportsRealtimeVoice: false,
+    inputPricePer1M: 0,
+    outputPricePer1M: 0,
     docsUrl: 'https://ollama.com/library/qwen3.8',
     setupHint: 'No API key required. Dec 2026 picks: qwen3.8:27b (32GB RAM), qwen4:35b-a3b (24GB VRAM), or qwen3.5:9b (16GB RAM).',
   },
@@ -246,6 +248,8 @@ export const DEFAULT_PROVIDERS: ProviderProfile[] = [
     model: '',
     supportsVision: true,
     supportsRealtimeVoice: false,
+    inputPricePer1M: 0,
+    outputPricePer1M: 0,
     docsUrl: 'https://lmstudio.ai/docs/app/api',
     setupHint: 'Start the Local Server in LM Studio, then click Test to auto-populate the loaded model ID.',
   },
@@ -280,7 +284,8 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   safety: {
     confirmHighRisk: true,
     confirmTimeoutSec: 30,
-    humanInputPriority: true,
+    // Off by default so DPI rounding or trackpad jitter never interrupts runs.
+    humanInputPriority: false,
     mouseTakeoverThresholdPx: 72,
     customConfirmKeywords: [],
     sessionAllowedCategories: [],
