@@ -213,6 +213,13 @@ export function HudApp() {
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Enter submits explicitly: implicit form submission does not fire
+    // reliably in the Electron HUD, so don't rely on it.
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void handleSubmit();
+      return;
+    }
     if (slashSuggestions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();

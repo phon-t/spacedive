@@ -1,6 +1,6 @@
 {
   "name": "spacedive",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Open-source, cross-platform real-time voice & text computer-use desktop agent supporting any AI model API.",
   "main": "dist-main/main/index.js",
   "type": "module",
