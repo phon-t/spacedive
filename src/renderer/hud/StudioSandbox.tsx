@@ -4,9 +4,9 @@ import {
   EyeOff,
   Film,
   Layers,
+  Plus,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
   SplitSquareHorizontal,
   Trash2,
 } from 'lucide-react';
@@ -92,7 +92,7 @@ export function StudioSandbox({
               onClick={() => onChange({ maskEnabled: !studio.maskEnabled })}
               title="Toggle non-destructive layer mask"
             >
-              <Sparkles size={10} />
+              <Plus size={10} />
               <span>Mask</span>
             </button>
           </div>

@@ -1,10 +1,12 @@
 import { BUILTIN_MACROS } from '@shared/macros';
 import { filterSlashCommands } from '@shared/slash';
-import type { ActionSpeed, SessionSnapshot } from '@shared/types';
+import type { ActionSpeed, SessionSnapshot, ThemeMode } from '@shared/types';
 import {
   Activity,
+  ArrowUp,
   ChevronDown,
   ChevronUp,
+  Command,
   Download,
   Eraser,
   Eye,
@@ -13,12 +15,9 @@ import {
   MessageSquare,
   Mic,
   MicOff,
-  MousePointer2,
+  Palette,
   Play,
-  Send,
   Settings,
-  ShieldAlert,
-  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -27,6 +26,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { AudioEngine, speakTextFallback } from '../lib/audio';
 import { isElectronEnv, onPreviewAction, spaceDive } from '../lib/bridge';
+import { applyTheme } from '../lib/theme';
 import { OverlayLayer } from '../overlay/OverlayLayer';
 import { StudioSandbox, type StudioState } from './StudioSandbox';
 
@@ -47,7 +47,7 @@ export function HudApp() {
   const [slashIdx, setSlashIdx] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [escNotice, setEscNotice] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<ThemeMode>('system');
 
   const [studio, setStudio] = useState<StudioState>({
     exposure: 100,
@@ -124,9 +124,7 @@ export function HudApp() {
     };
   }, []);
 
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [theme]);
+  useEffect(() => applyTheme(theme), [theme]);
 
   // Dynamically resize Electron HUD window to fit pill, slash popup, safety gate, or expanded drawer with zero clipping.
   useEffect(() => {
@@ -358,22 +356,33 @@ export function HudApp() {
             />
             {input.trim() && (
               <button type="submit" className="sd-send-btn" aria-label="Send instruction">
-                <Send size={12} />
+                <ArrowUp size={13} strokeWidth={2.2} />
               </button>
             )}
           </form>
         )}
 
         <div className="sd-bar-actions">
-          <button
-            type="button"
-            className={`sd-mode-chip ${snap.mode === 'teach' ? 'teach' : 'act'}`}
-            onClick={() => void spaceDive.setMode(snap.mode === 'act' ? 'teach' : 'act')}
-            title="Toggle Act (control) vs Teach (draw & explain only)"
-          >
-            {snap.mode === 'act' ? <MousePointer2 size={11} /> : <Eye size={11} />}
-            <span>{snap.mode === 'act' ? 'Act' : 'Teach'}</span>
-          </button>
+          <div className="sd-mode-seg" role="group" aria-label="Operation mode">
+            <button
+              type="button"
+              className={snap.mode === 'act' ? 'active' : ''}
+              aria-pressed={snap.mode === 'act'}
+              onClick={() => void spaceDive.setMode('act')}
+              title="Act mode (full desktop control)"
+            >
+              Act
+            </button>
+            <button
+              type="button"
+              className={snap.mode === 'teach' ? 'active' : ''}
+              aria-pressed={snap.mode === 'teach'}
+              onClick={() => void spaceDive.setMode('teach')}
+              title="Teach mode (draw & explain only)"
+            >
+              Teach
+            </button>
+          </div>
 
           <button
             type="button"
@@ -386,7 +395,7 @@ export function HudApp() {
             }
             aria-label={snap.replyMode === 'voice' ? 'Switch replies to text' : 'Switch replies to voice'}
           >
-            {snap.replyMode === 'voice' ? <Volume2 size={13} /> : <VolumeX size={13} />}
+            {snap.replyMode === 'voice' ? <Volume2 size={13} strokeWidth={1.75} /> : <VolumeX size={13} strokeWidth={1.75} />}
           </button>
 
           <button
@@ -396,7 +405,11 @@ export function HudApp() {
             title={snap.muted ? 'Unmute microphone' : 'Switch to voice'}
             aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
           >
-            {snap.inputMode === 'voice' && !snap.muted ? <Mic size={13} /> : <MicOff size={13} />}
+            {snap.inputMode === 'voice' && !snap.muted ? (
+              <Mic size={13} strokeWidth={1.75} />
+            ) : (
+              <MicOff size={13} strokeWidth={1.75} />
+            )}
           </button>
 
           {(isBusy || isListening) && (
@@ -407,7 +420,7 @@ export function HudApp() {
               title="Stop (Esc × 2)"
               aria-label="Stop SpaceDive"
             >
-              <Square size={10} fill="currentColor" />
+              <Square size={9} fill="currentColor" />
             </button>
           )}
 
@@ -418,7 +431,7 @@ export function HudApp() {
             title={expanded ? 'Collapse bar' : 'Expand session, timeline & macros'}
             aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
           >
-            {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
           </button>
 
           {isElectronEnv && (
@@ -429,7 +442,7 @@ export function HudApp() {
               title="Hide bar (Ctrl/Cmd+Shift+Space to reopen)"
               aria-label="Hide SpaceDive"
             >
-              <EyeOff size={12} />
+              <EyeOff size={12} strokeWidth={1.75} />
             </button>
           )}
         </div>
@@ -456,24 +469,26 @@ export function HudApp() {
                 }
               }}
             >
-              <span className="mono sd-slash-cmd">{cmd.usage}</span>
+              <span className="mono sd-slash-cmd">{cmd.command}</span>
               <span className="sd-slash-desc">{cmd.description}</span>
+              <span className="mono sd-slash-hint">{idx === slashIdx ? '↵' : cmd.usage.includes('<') ? 'arg' : ''}</span>
             </button>
           ))}
         </div>
       )}
 
-      {/* Safety Review Gate (ALWAYS visible even when bar is collapsed!) */}
+      {/* Safety Review Gate (restrained single-strip, ALWAYS visible even when collapsed!) */}
       {snap.pendingConfirmation && (
         <div className="sd-confirm-card" role="alertdialog" aria-label="Action review required">
-          <div className="sd-confirm-head">
-            <ShieldAlert size={14} />
-            <span>Safety Review Gate</span>
+          <div className="sd-confirm-body">
+            <span className="sd-confirm-dot" aria-hidden="true" />
+            <div className="sd-confirm-copy">
+              <p className="sd-confirm-summary">{snap.pendingConfirmation.summary}</p>
+              {snap.pendingConfirmation.risk.reason && (
+                <p className="sd-confirm-reason">{snap.pendingConfirmation.risk.reason}</p>
+              )}
+            </div>
           </div>
-          <p className="sd-confirm-summary">{snap.pendingConfirmation.summary}</p>
-          {snap.pendingConfirmation.risk.reason && (
-            <p className="sd-confirm-reason">{snap.pendingConfirmation.risk.reason}</p>
-          )}
           <div className="sd-confirm-actions">
             <button
               type="button"
@@ -532,7 +547,7 @@ export function HudApp() {
               className={drawerTab === 'session' ? 'active' : ''}
               onClick={() => setDrawerTab('session')}
             >
-              <MessageSquare size={11} />
+              <MessageSquare size={11} strokeWidth={1.75} />
               <span>Session</span>
             </button>
             <button
@@ -542,7 +557,7 @@ export function HudApp() {
               className={drawerTab === 'timeline' ? 'active' : ''}
               onClick={() => setDrawerTab('timeline')}
             >
-              <Activity size={11} />
+              <Activity size={11} strokeWidth={1.75} />
               <span>Timeline</span>
               <em className="mono">{timeline.length}</em>
             </button>
@@ -553,7 +568,7 @@ export function HudApp() {
               className={drawerTab === 'macros' ? 'active' : ''}
               onClick={() => setDrawerTab('macros')}
             >
-              <Sparkles size={11} />
+              <Command size={11} strokeWidth={1.75} />
               <span>Macros</span>
             </button>
           </div>
@@ -739,15 +754,15 @@ export function HudApp() {
             id="dock-safety-btn"
             onClick={() => void runMacro('Delete permanently selected timeline clip', 'act')}
           >
-            <ShieldAlert size={13} />
-            <span>Test Safety Gate</span>
+            <span className="sd-dock-dot amber" aria-hidden="true" />
+            <span>Test Review</span>
           </button>
           <button
             type="button"
             id="dock-amber-btn"
             onClick={() => void spaceDive.sendUserText('/note amber', 'text')}
           >
-            <Sparkles size={13} />
+            <Palette size={12} strokeWidth={1.75} />
             <span>Amber Notes</span>
           </button>
           <button

@@ -41,10 +41,8 @@
   position: absolute;
   transform: translate(-50%, -50%);
   border-radius: 999px;
-  border: 2px solid;
-  box-shadow:
-    0 0 0 9999px rgba(4, 7, 13, 0.56),
-    inset 0 0 24px rgba(56, 189, 248, 0.14);
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 9999px rgba(8, 8, 9, 0.56);
   pointer-events: none;
   display: flex;
   align-items: flex-start;
@@ -53,16 +51,16 @@
 }
 
 @keyframes sd-spot-pulse {
-  0%, 100% { transform: scale(1); opacity: 0.72; }
-  50% { transform: scale(1.09); opacity: 0.2; }
+  0%, 100% { transform: scale(1); opacity: 0.45; }
+  50% { transform: scale(1.06); opacity: 0.12; }
 }
 
 .sd-spotlight-ring {
   position: absolute;
-  inset: -8px;
+  inset: -6px;
   border-radius: 999px;
-  border: 1.5px solid;
-  animation: sd-spot-pulse 2s ease-in-out infinite;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  animation: sd-spot-pulse 2.2s ease-in-out infinite;
   pointer-events: none;
 }
 
@@ -70,7 +68,7 @@
   position: absolute;
   transform: translate(-50%, -50%);
   border-radius: 999px;
-  border-style: dashed;
+  border-style: solid;
   pointer-events: none;
   display: flex;
   align-items: flex-start;
@@ -83,18 +81,18 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  background: rgba(10, 14, 21, 0.94);
+  background: rgba(20, 20, 21, 0.94);
   backdrop-filter: blur(12px);
-  color: #f8fafc;
+  color: #f4f4f5;
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   padding: 3px 6px 3px 10px;
-  border-radius: 999px;
-  border: 1px solid;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
   white-space: nowrap;
   pointer-events: auto;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
 }
 
 .sd-circle-tag.static {
@@ -105,10 +103,10 @@
 .sd-inline-x {
   width: 16px;
   height: 16px;
-  border-radius: 999px;
+  border-radius: 5px;
   border: none;
-  background: rgba(255, 255, 255, 0.12);
-  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f4f4f5;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -119,23 +117,24 @@
 
 .sd-inline-x:hover,
 .sd-inline-x:focus-visible {
-  background: #f43f5e;
-  outline: 2px solid #fda4af;
+  background: #dc2626;
+  outline: 1.5px solid #fca5a5;
   outline-offset: 1px;
 }
 
 .sd-note {
   position: absolute;
   max-width: 248px;
-  padding: 10px 13px;
-  border-radius: 12px;
-  border: 1px solid;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   font-size: 12.5px;
-  line-height: 1.44;
+  line-height: 1.42;
   font-weight: 500;
-  box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  letter-spacing: -0.005em;
+  box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.42);
   pointer-events: auto;
 }
 
@@ -145,14 +144,14 @@
 
 .sd-dismiss-btn {
   position: absolute;
-  top: -9px;
-  left: -9px;
-  width: 20px;
-  height: 20px;
+  top: -8px;
+  left: -8px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: #0f172a;
-  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #18181b;
+  color: #f4f4f5;
   display: flex;
   align-items: center;
   justify-content: center;

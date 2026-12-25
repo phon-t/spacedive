@@ -341,7 +341,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
               addLog('assistant', `Updated note style to ${slash.arg || 'amber'}.`);
               emitSettings();
             } else {
-              addLog('system', 'Choose: amber, mint, sky, coral, slate, or paper.');
+              addLog('system', 'Choose: paper, graphite, amber, mint, slate, or coral.');
               emit();
             }
             return;
@@ -413,7 +413,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emit();
 
       // Recolor notes intent (includes slate & paper!)
-      const colorHit = clean.match(/\b(yellow|amber|mint|coral|sky|slate|paper)\b/i)?.[1];
+      const colorHit = clean.match(/\b(yellow|amber|mint|coral|sky|slate|paper|graphite)\b/i)?.[1];
       if (colorHit && /\b(note|notes|color|theme)\b/i.test(clean)) {
         const mapped = colorHit.toLowerCase() === 'yellow' ? 'amber' : colorHit.toLowerCase();
         applyNoteTheme(mapped);

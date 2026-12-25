@@ -258,18 +258,18 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   replyMode: 'text',
   actionSpeed: 'balanced',
   modelSpeed: 'default',
-  theme: 'dark',
+  theme: 'system',
   customInstructions:
     'Be concise, fast, and accurate. Double-check the target UI element label before clicking. When asked to teach or explain, use spotlight/circles/notes instead of acting. Ask before deleting files, sending messages, or exporting.',
   voiceEnabled: true,
   autoSpeakReplies: false,
   vadThreshold: 0.025,
   overlayStyle: {
-    noteBackground: '#11161f',
-    noteTextColor: '#f3f6fb',
-    accentColor: '#38bdf8',
-    strokeWidth: 3,
-    fontSize: 13.5,
+    noteBackground: '#fcfcfb',
+    noteTextColor: '#18181b',
+    accentColor: '#f4f4f5',
+    strokeWidth: 1.5,
+    fontSize: 12.5,
   },
   hotkeys: {
     toggleSession: 'CommandOrControl+Shift+Space',
@@ -302,10 +302,10 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
 };
 
 export const NOTE_COLOR_PRESETS = [
-  { name: 'Slate', background: '#11161f', textColor: '#f3f6fb', accentColor: '#38bdf8' },
-  { name: 'Amber', background: '#fef3c7', textColor: '#1f2937', accentColor: '#d97706' },
-  { name: 'Mint', background: '#dcfce7', textColor: '#0f291e', accentColor: '#16a34a' },
-  { name: 'Sky', background: '#e0f2fe', textColor: '#0c2338', accentColor: '#0284c7' },
-  { name: 'Coral', background: '#ffe4e6', textColor: '#3b0a15', accentColor: '#e11d48' },
-  { name: 'Paper', background: '#ffffff', textColor: '#111827', accentColor: '#0f172a' },
+  { name: 'Paper', background: '#fcfcfb', textColor: '#18181b', accentColor: '#f4f4f5' },
+  { name: 'Graphite', background: '#161617', textColor: '#f4f4f5', accentColor: '#e4e4e7' },
+  { name: 'Amber', background: '#fef3c7', textColor: '#1c1917', accentColor: '#d97706' },
+  { name: 'Mint', background: '#ecfdf5', textColor: '#064e3b', accentColor: '#10b981' },
+  { name: 'Slate', background: '#f1f5f9', textColor: '#0f172a', accentColor: '#475569' },
+  { name: 'Coral', background: '#fff1f2', textColor: '#4c0519', accentColor: '#e11d48' },
 ];

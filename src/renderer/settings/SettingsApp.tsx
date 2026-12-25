@@ -16,10 +16,12 @@ import type {
   ProviderProfile,
   ReplyMode,
   SpaceDiveSettings,
+  ThemeMode,
 } from '@shared/types';
 import {
   Brain,
   CheckCircle2,
+  Command,
   ExternalLink,
   Eye,
   EyeOff,
@@ -29,12 +31,12 @@ import {
   Plus,
   RefreshCw,
   Shield,
-  Sparkles,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { spaceDive } from '../lib/bridge';
+import { applyTheme } from '../lib/theme';
 
 type TabId = 'providers' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
 
@@ -57,11 +59,13 @@ export function SettingsApp() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const themeMode = settings?.theme ?? 'system';
+  useEffect(() => applyTheme(themeMode), [themeMode]);
+
   useEffect(() => {
     void spaceDive.getSettings().then((s) => {
       setSettings(s);
       setSelectedProviderId(s.activeProviderId);
-      document.documentElement.setAttribute('data-theme', s.theme);
     });
     void spaceDive.getSnapshot().then((snap) => setMemory(snap.memory));
     void spaceDive.getPermissions().then(setPermissions);
@@ -69,7 +73,6 @@ export function SettingsApp() {
 
     const offSettings = spaceDive.onSettings((s) => {
       setSettings(s);
-      document.documentElement.setAttribute('data-theme', s.theme);
     });
     const offSnap = spaceDive.onSnapshot((snap) => setMemory(snap.memory));
     return () => {
@@ -91,7 +94,6 @@ export function SettingsApp() {
   const commit = async (patch: Partial<SpaceDiveSettings>, msg = 'Saved') => {
     const next = await spaceDive.updateSettings(patch);
     setSettings(next);
-    document.documentElement.setAttribute('data-theme', next.theme);
     if (msg) flashSaved(msg);
   };
 
@@ -174,17 +176,17 @@ export function SettingsApp() {
   const extractedRules = extractAskBeforePhrases(settings.customInstructions);
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: 'providers', label: 'Providers & APIs', icon: <KeyRound size={15} /> },
-    { id: 'workflows', label: 'Workflows & Macros', icon: <Sparkles size={15} /> },
-    { id: 'speed', label: 'Speed & Overlay', icon: <Gauge size={15} /> },
-    { id: 'safety', label: 'Safety & Hotkeys', icon: <Shield size={15} /> },
-    { id: 'instructions', label: 'Instructions & Memory', icon: <Brain size={15} /> },
-    { id: 'privacy', label: 'System & Privacy', icon: <Lock size={15} /> },
+    { id: 'providers', label: 'Providers', icon: <KeyRound size={14} strokeWidth={1.75} /> },
+    { id: 'workflows', label: 'Workflows', icon: <Command size={14} strokeWidth={1.75} /> },
+    { id: 'speed', label: 'Speed & Replies', icon: <Gauge size={14} strokeWidth={1.75} /> },
+    { id: 'safety', label: 'Safety', icon: <Shield size={14} strokeWidth={1.75} /> },
+    { id: 'instructions', label: 'Instructions', icon: <Brain size={14} strokeWidth={1.75} /> },
+    { id: 'privacy', label: 'Privacy', icon: <Lock size={14} strokeWidth={1.75} /> },
   ];
 
   const keyBadge = (p: ProviderProfile) => {
     if (p.apiKeyFromEnv) return { text: 'Env', cls: 'env' };
-    if (p.apiKey.trim()) return { text: 'Key set', cls: 'ok' };
+    if (p.apiKey.trim()) return { text: 'Configured', cls: 'ok' };
     if (isLocalUrl(p.baseUrl)) return { text: 'Local', cls: 'local' };
     return null;
   };
@@ -194,10 +196,7 @@ export function SettingsApp() {
       <aside className="st-sidebar">
         <div className="st-brand">
           <div className="st-brand-mark" />
-          <div>
-            <div className="st-brand-title">SpaceDive</div>
-            <div className="st-brand-sub">Open Computer-Use Agent</div>
-          </div>
+          <div className="st-brand-title">SpaceDive</div>
         </div>
 
         <nav className="st-nav" aria-label="Settings sections">
@@ -215,7 +214,7 @@ export function SettingsApp() {
         </nav>
 
         <div className="st-sidebar-foot">
-          <span className="st-license-badge">MIT Open Source</span>
+          <span className="st-license-badge">MIT · v0.1</span>
           {savedToast && <span className="st-toast">{savedToast}</span>}
         </div>
       </aside>
@@ -226,14 +225,11 @@ export function SettingsApp() {
           <section className="st-section">
             <header className="st-head">
               <div>
-                <h1>Providers &amp; Model APIs</h1>
-                <p>
-                  Updated for December 2026 models. Paste any key, click <strong>Test</strong> to
-                  fetch live available models, or add any custom OpenAI-compatible server.
-                </p>
+                <h1>Providers</h1>
+                <p>Configure API keys and models. Click Test to fetch live available models.</p>
               </div>
               <button type="button" className="st-btn accent" onClick={() => void addCustomProvider()}>
-                <Plus size={14} /> Add Custom API
+                <Plus size={13} strokeWidth={2} /> Add custom
               </button>
             </header>
 
@@ -254,12 +250,18 @@ export function SettingsApp() {
                       }}
                     >
                       <div className="st-provider-row-top">
-                        <span className="st-provider-name">{p.name}</span>
-                        {isActive && <span className="st-active-dot">Active</span>}
+                        <span className="st-provider-label-wrap">
+                          <span
+                            className={`st-status-dot ${isActive ? 'active' : kb ? 'ready' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span className="st-provider-name">{p.name}</span>
+                        </span>
+                        {isActive && <span className="st-active-tag">Active</span>}
                       </div>
                       <div className="st-provider-row-bot">
-                        <span className="st-provider-meta mono">{p.model || '(click Test)'}</span>
-                        {kb && <span className={`st-key-pill ${kb.cls}`}>{kb.text}</span>}
+                        <span className="st-provider-meta mono">{p.model || 'Not set'}</span>
+                        {kb && <span className="st-key-meta">{kb.text}</span>}
                       </div>
                     </button>
                   );
@@ -283,19 +285,19 @@ export function SettingsApp() {
                     )}
                     <button
                       type="button"
-                      className="st-btn ghost"
+                      className={`st-btn ${settings.activeProviderId === selectedProvider.id ? 'accent' : 'ghost'}`}
                       onClick={() => void handleTest(selectedProvider)}
                     >
-                      <RefreshCw size={13} /> Test &amp; Fetch Models
+                      <RefreshCw size={12} strokeWidth={1.75} /> Test connection
                     </button>
                     {selectedProvider.docsUrl && (
                       <button
                         type="button"
-                        className="st-btn ghost"
+                        className="st-btn link"
                         onClick={() => void spaceDive.openExternal(selectedProvider.docsUrl!)}
                         title="Open API keys / docs page"
                       >
-                        <ExternalLink size={13} />
+                        Docs <ExternalLink size={11} strokeWidth={1.75} />
                       </button>
                     )}
                     {settings.providers.length > 1 && (
@@ -651,14 +653,15 @@ export function SettingsApp() {
             </div>
 
             <div className="st-group" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label className="st-field" style={{ maxWidth: 240 }}>
-                <span>Theme</span>
+              <label className="st-field" style={{ maxWidth: 260 }}>
+                <span>Appearance</span>
                 <select
                   value={settings.theme}
-                  onChange={(e) => void commit({ theme: e.target.value as 'dark' | 'light' })}
+                  onChange={(e) => void commit({ theme: e.target.value as ThemeMode })}
                 >
-                  <option value="dark">Obsidian Dark</option>
-                  <option value="light">Clean Light</option>
+                  <option value="system">System (Auto Dark / Light)</option>
+                  <option value="dark">Graphite Dark</option>
+                  <option value="light">Warm Paper Light</option>
                 </select>
               </label>
 

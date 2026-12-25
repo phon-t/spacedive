@@ -62,7 +62,7 @@ export function OverlayLayer({
         </defs>
 
         {annotations.map((ann) => {
-          const stroke = ann.color || '#38bdf8';
+          const stroke = ann.color || '#f4f4f5';
           const sw = ann.strokeWidth || 3;
 
           if (ann.kind === 'rect' && ann.x2 !== undefined && ann.y2 !== undefined) {
@@ -136,7 +136,7 @@ export function OverlayLayer({
 
         if (ann.kind === 'spotlight') {
           const diamVmin = Math.max(10, Math.min(54, (ann.radius ?? 0.075) * 200));
-          const stroke = ann.color || '#38bdf8';
+          const stroke = ann.color || '#f4f4f5';
           return (
             <div
               key={ann.id}
@@ -186,7 +186,7 @@ export function OverlayLayer({
 
         if (ann.kind === 'circle') {
           const diamVmin = Math.max(7, Math.min(48, (ann.radius ?? 0.05) * 200));
-          const stroke = ann.color || '#38bdf8';
+          const stroke = ann.color || '#f4f4f5';
           return (
             <div
               key={ann.id}
@@ -233,9 +233,9 @@ export function OverlayLayer({
                 left,
                 top,
                 transform: `translate(${tx}, ${ty})`,
-                background: ann.background || '#11161f',
-                color: ann.textColor || '#f3f6fb',
-                borderColor: ann.color || '#38bdf8',
+                background: ann.background || '#fcfcfb',
+                color: ann.textColor || '#18181b',
+                borderColor: 'rgba(0, 0, 0, 0.1)',
               }}
               onMouseEnter={() => handleEnter(ann.id)}
               onMouseLeave={() => handleLeave(ann.id)}
@@ -259,7 +259,7 @@ export function OverlayLayer({
             <div
               key={ann.id}
               className="sd-pointer-beacon sd-ann-enter"
-              style={{ left, top, color: ann.color || '#38bdf8' }}
+              style={{ left, top, color: ann.color || '#f4f4f5' }}
               onMouseEnter={() => handleEnter(ann.id)}
               onMouseLeave={() => handleLeave(ann.id)}
             >
@@ -287,7 +287,7 @@ export function OverlayLayer({
             onMouseEnter={() => handleEnter(ann.id)}
             onMouseLeave={() => handleLeave(ann.id)}
           >
-            <span className="sd-circle-tag static" style={{ borderColor: ann.color || '#38bdf8' }}>
+            <span className="sd-circle-tag static" style={{ borderColor: ann.color || '#f4f4f5' }}>
               {ann.label || ann.kind}
               <button
                 type="button"
@@ -310,7 +310,7 @@ export function OverlayLayer({
           <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
             <path
               d="M2.5 2L17.5 11.2L10.3 12.6L7.2 19.5L2.5 2Z"
-              fill={cursor.mode === 'teach' ? '#f59e0b' : '#38bdf8'}
+              fill={cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5'}
               stroke="#0b0f14"
               strokeWidth="1.6"
               strokeLinejoin="round"
@@ -319,7 +319,7 @@ export function OverlayLayer({
           {cursor.clicking && (
             <span
               className="sd-click-ripple"
-              style={{ borderColor: cursor.mode === 'teach' ? '#f59e0b' : '#38bdf8' }}
+              style={{ borderColor: cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5' }}
             />
           )}
           {cursor.label && <span className="sd-cursor-pill">{cursor.label}</span>}

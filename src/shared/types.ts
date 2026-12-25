@@ -17,7 +17,7 @@ export type ActionSpeed = 'deliberate' | 'balanced' | 'fast';
 
 export type ModelSpeed = 'default' | 'fastest';
 
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'system' | 'dark' | 'light';
 
 export type ProviderKind =
   | 'openai-compatible'

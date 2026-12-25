@@ -5,10 +5,9 @@
 MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture · No native C++ compilation (`node-gyp`) required.
 
 ---
-
 ## Download
 
-**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.1.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
+**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.2.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
 
 First run: open **Settings → Providers & APIs** and paste an API key (OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama/LM Studio endpoint). No key is bundled.
 
@@ -50,7 +49,7 @@ Enable **Dry-Run Mode** in Settings → Speed & Overlay to test prompts and watc
 ## Quick Start
 
 ```bash
-git clone https://github.com/phon-t/spacedive.git
+git clone <your-repo-url> spacedive
 cd spacedive
 npm install
 
@@ -88,7 +87,7 @@ npm run dist:win     # .exe NSIS / portable (x64 + arm64)
 npm run dist:linux   # .AppImage / .deb (x64 + arm64)
 ```
 
-GitHub Actions in `.github/workflows/release.yml` builds the single Windows portable `.exe` release on every `v*` tag.
+A GitHub Actions matrix in `.github/workflows/release.yml` automatically builds macOS, Windows, and Linux artifacts on every `v*` tag.
 
 ---
 

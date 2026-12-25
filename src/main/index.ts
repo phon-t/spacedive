@@ -48,8 +48,8 @@ function resetOverlayClickThrough(): void {
 
 function createTrayIcon(): Electron.NativeImage {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <circle cx="16" cy="16" r="13" fill="#0d1016" stroke="#38bdf8" stroke-width="3"/>
-    <circle cx="16" cy="16" r="4.5" fill="#38bdf8"/>
+    <circle cx="16" cy="16" r="13" fill="#141415" stroke="#f4f4f5" stroke-width="2.5"/>
+    <circle cx="16" cy="16" r="4.5" fill="#f4f4f5"/>
   </svg>`;
   const img = nativeImage.createFromDataURL(
     `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,

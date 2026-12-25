@@ -11,7 +11,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   { command: '/reply', usage: '/reply <text|voice>', description: 'Text or spoken replies', category: 'mode' },
   { command: '/clear', usage: '/clear', description: 'Clear all overlay drawings', category: 'overlay' },
   { command: '/spotlight', usage: '/spotlight <target>', description: 'Spotlight a UI control', category: 'overlay' },
-  { command: '/note', usage: '/note <amber|mint|sky|coral|slate|paper>', description: 'Set note color', category: 'overlay' },
+  { command: '/note', usage: '/note <paper|graphite|amber|mint|slate|coral>', description: 'Set note color', category: 'overlay' },
   { command: '/speed', usage: '/speed <deliberate|balanced|fast>', description: 'Set cursor glide pace', category: 'speed' },
   { command: '/model', usage: '/model <default|fastest>', description: 'Switch reasoning speed tier', category: 'speed' },
   { command: '/remember', usage: '/remember <preference>', description: 'Save a user preference', category: 'session' },
