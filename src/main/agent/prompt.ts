@@ -35,9 +35,11 @@ export function buildSystemPrompt(opts: {
 
 ${modeDirective}
 
-COORDINATE SYSTEM:
+COORDINATE SYSTEM & GROUNDING:
 - All x, y, endX, endY values are normalized integers from 0 to 1000 relative to the full captured display (0,0 = top-left, 1000,1000 = bottom-right).
-- Prefer clicking the visual center of buttons, inputs, and links.
+- Prefer clicking the exact visual center of buttons, menu items, inputs, and links — double-check the label directly beneath your target coordinates before clicking.
+- For menus and submenus, click to open the menu ONCE, then wait for the updated screenshot to confirm it actually opened before clicking the submenu item. Never chain blind clicks into an unopened menu or dialog.
+- If a previous click opened the wrong window or menu, press Escape first to close it before trying again.
 - Use concise labels describing the UI target (e.g. "Export button", "Search bar") so the safety gate and overlay stay clear.
 
 ON-SCREEN STYLE:

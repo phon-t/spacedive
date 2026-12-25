@@ -56,6 +56,8 @@ export interface ProviderProfile {
   /** Optional user-configured pricing (USD per 1M tokens). 0 means explicitly free. */
   inputPricePer1M?: number;
   outputPricePer1M?: number;
+  /** Optional per-provider HTTP timeout in seconds (defaults to 180s). */
+  requestTimeoutSec?: number;
 }
 
 export interface OverlayStyle {
@@ -136,6 +138,8 @@ export interface SpaceDiveSettings {
   dryRun: boolean;
   preferredDisplayId?: string;
   frameDiffEnabled?: boolean;
+  /** Remembers whether the floating HUD panel was left expanded or collapsed. */
+  hudExpanded?: boolean;
 }
 
 export type RiskCategory =
@@ -282,6 +286,7 @@ export interface SessionSnapshot {
   costIsFree?: boolean;
   visionEnabled?: boolean;
   dryRun?: boolean;
+  canRetry?: boolean;
   skippedFrames?: number;
   overlayStyle: OverlayStyle;
   lastError?: string;
@@ -362,6 +367,7 @@ export interface SpaceDiveAPI {
   // Session & steering
   startSession(): Promise<void>;
   newSession(): Promise<void>;
+  retryLastTurn(): Promise<void>;
   stopSession(reason?: string): Promise<void>;
   sendUserText(text: string, source?: 'text' | 'voice'): Promise<void>;
   interrupt(reason?: string): Promise<void>;

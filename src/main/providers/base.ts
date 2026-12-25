@@ -164,6 +164,106 @@ export async function parseJsonSafe<T>(res: Response): Promise<T> {
   }
 }
 
+export const DEFAULT_REQUEST_TIMEOUT_SEC = 180;
+
+export function resolveRequestTimeoutMs(profile?: Pick<ProviderProfile, 'requestTimeoutSec'>): number {
+  const sec = profile?.requestTimeoutSec;
+  if (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) {
+    return Math.max(15_000, Math.min(900_000, Math.round(sec * 1000)));
+  }
+  return DEFAULT_REQUEST_TIMEOUT_SEC * 1000;
+}
+
+/**
+ * Classifies errors into transient (worth auto-retrying with backoff) vs permanent
+ * (bad key, invalid model, 400/401/403/404, safety refusal, explicit user abort).
+ */
+export function isTransientError(err: unknown): boolean {
+  const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  if (/bad\s*key|invalid.*api\s*key|unauthorized|forbidden|authentication|permission|safety|refus|content.?policy/i.test(msg)) {
+    return false;
+  }
+  if (/HTTP\s*(400|401|403|404|405|422)\b/i.test(msg)) {
+    return false;
+  }
+  if (/HTTP\s*(408|425|429|500|502|503|504|520|521|522|523|524)\b/i.test(msg)) {
+    return true;
+  }
+  if (
+    /timed?\s*out|timeout|etimedout|econnreset|econnrefused|epipe|eai_again|enotfound|socket\s*hang\s*up|fetch\s*failed|network\s*error|rate\s*limit|overloaded|temporarily\s*unavailable|service\s*unavailable|bad\s*gateway|gateway\s*timeout/i.test(
+      msg,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasProxyEnv(): boolean {
+  return Boolean(
+    process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy ||
+      process.env.ALL_PROXY ||
+      process.env.all_proxy,
+  );
+}
+
+/**
+ * Turns bare undici/Chromium "fetch failed" messages into actionable diagnostics
+ * mentioning proxy settings when relevant.
+ */
+export function formatNetworkError(err: unknown, targetUrl: string): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  const cause =
+    err instanceof Error && 'cause' in err && err.cause instanceof Error
+      ? ` (${err.cause.message})`
+      : '';
+  const full = `${raw}${cause}`;
+  if (/fetch failed|network|econnrefused|enotfound|etimedout|econnreset/i.test(full)) {
+    let host = targetUrl;
+    try {
+      host = new URL(targetUrl).host;
+    } catch {
+      // keep raw
+    }
+    const proxyHint = hasProxyEnv()
+      ? ' Check your HTTP_PROXY/HTTPS_PROXY/NO_PROXY settings and make sure the proxy allows connections to this host.'
+      : ' If you are behind a corporate/VM proxy, set HTTPS_PROXY (and HTTP_PROXY) before launching SpaceDive, or verify the Base URL and firewall.';
+    return new Error(`Network error reaching ${host}: ${full}.${proxyHint}`);
+  }
+  return err instanceof Error ? err : new Error(full);
+}
+
+/**
+ * Uses Electron's net.fetch when available so OS/Chromium proxy settings
+ * (HTTP_PROXY/HTTPS_PROXY, PAC files, system proxy) work seamlessly.
+ * Falls back to globalThis.fetch in plain Node/Vitest or when tests mock fetch.
+ */
+export async function providerFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    // Only prefer electron.net.fetch when running inside Electron main process AND globalThis.fetch isn't vitest-mocked.
+    const isElectronMain = Boolean(process.versions && 'electron' in process.versions);
+    const isMocked = Boolean((globalThis.fetch as unknown as { mock?: unknown })?.mock);
+    if (isElectronMain && !isMocked) {
+      const modName = 'electron';
+      const electronMod = (await import(/* @vite-ignore */ modName)) as {
+        net?: { fetch?: typeof globalThis.fetch };
+      };
+      if (typeof electronMod?.net?.fetch === 'function') {
+        return await electronMod.net.fetch(url, init);
+      }
+    }
+    return await globalThis.fetch(url, init);
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || /timed out after/i.test(err.message))) {
+      throw err;
+    }
+    throw formatNetworkError(err, url);
+  }
+}
+
 export function combineAbortWithTimeout(signal: AbortSignal, timeoutMs: number): {
   signal: AbortSignal;
   cleanup: () => void;

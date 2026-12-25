@@ -168,7 +168,7 @@ export const DEFAULT_PROVIDERS: ProviderProfile[] = [
     docsUrl: 'https://openrouter.ai/keys',
     setupHint: 'One key for 800+ models. Top Dec 2026 computer-use picks: deepseek/deepseek-v4.1-flash-1214, openai/gpt-6.2-sol, anthropic/claude-sonnet-5-6.',
     headers: {
-      'HTTP-Referer': 'https://github.com/spacedive-oss/spacedive',
+      'HTTP-Referer': 'https://github.com/phon-t/spacedive',
       'X-Title': 'SpaceDive',
     },
   },
@@ -304,6 +304,7 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   inputDriver: 'auto',
   dryRun: false,
   frameDiffEnabled: true,
+  hudExpanded: false,
 };
 
 export const NOTE_COLOR_PRESETS = [

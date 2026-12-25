@@ -16,30 +16,30 @@
   background: transparent;
 }
 
-/* Main Floating Command Bar (Raycast × Linear) */
+/* Main Floating Command Bar — Compact 420px Card (Raycast × Linear) */
 .sd-hud-shell {
-  width: 520px;
-  max-width: calc(100vw - 24px);
+  width: 420px;
+  max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   color: var(--text-primary);
   font-size: 13px;
   -webkit-app-region: no-drag;
 }
 
 .sd-hud-bar {
-  height: 48px;
-  padding: 0 8px 0 14px;
-  border-radius: 12px;
+  height: 46px;
+  padding: 0 6px 0 12px;
+  border-radius: 13px;
   background: var(--bg-hud);
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-hud), var(--specular-top);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   -webkit-app-region: drag;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
@@ -523,25 +523,45 @@
 }
 
 .sd-transcript {
-  max-height: 220px;
+  max-height: 190px;
   overflow-y: auto;
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+}
+
+.sd-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sd-retry-btn:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
 }
 
 .sd-msg {
-  font-size: 12.5px;
-  line-height: 1.48;
-  max-width: 88%;
+  font-size: 12px;
+  line-height: 1.44;
+  max-width: 90%;
 }
 
 .sd-msg.role-user {
   align-self: flex-end;
   background: var(--bg-active);
   color: var(--text-primary);
-  padding: 7px 11px;
+  padding: 6px 10px;
   border-radius: 9px;
 }
 
@@ -575,7 +595,7 @@
 .sd-timeline-list {
   margin: 0;
   padding: 4px 0;
-  max-height: 220px;
+  max-height: 190px;
   overflow-y: auto;
 }
 
@@ -628,7 +648,7 @@
 
 .sd-macro-list {
   padding: 4px 0;
-  max-height: 220px;
+  max-height: 190px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;

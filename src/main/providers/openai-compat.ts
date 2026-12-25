@@ -9,6 +9,8 @@ import {
   normalizeToolCallId,
   parseJsonSafe,
   pickModel,
+  providerFetch,
+  resolveRequestTimeoutMs,
   type AgentTurnRequest,
   type AgentTurnResponse,
   type TurnModelAdapter,
@@ -178,10 +180,10 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
     }
 
     const url = joinUrl(this.profile.baseUrl, '/chat/completions');
-    const timeout = combineAbortWithTimeout(req.signal, 60000);
+    const timeout = combineAbortWithTimeout(req.signal, resolveRequestTimeoutMs(this.profile));
 
     try {
-      let res = await fetch(url, {
+      let res = await providerFetch(url, {
         method: 'POST',
         headers: buildHeaders(this.profile),
         body: JSON.stringify(body),
@@ -214,7 +216,7 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
           patched = true;
         }
         if (patched) {
-          res = await fetch(url, {
+          res = await providerFetch(url, {
             method: 'POST',
             headers: buildHeaders(this.profile),
             body: JSON.stringify(body),
@@ -305,10 +307,10 @@ export async function testOpenAICompatible(profile: ProviderProfile): Promise<Co
   }
   try {
     const modelsUrl = joinUrl(profile.baseUrl, '/models');
-    const res = await fetch(modelsUrl, {
+    const res = await providerFetch(modelsUrl, {
       method: 'GET',
       headers: buildHeaders(profile),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000),
     });
     const latencyMs = Date.now() - start;
     if (!res.ok) {

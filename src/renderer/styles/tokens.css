@@ -8,7 +8,7 @@
   --bg-surface: #161617;
   --bg-surface-2: #1c1c1e;
   --bg-surface-elevated: #222224;
-  --bg-hud: rgba(20, 20, 21, 0.94);
+  --bg-hud: rgba(20, 20, 21, 0.86);
   --bg-hud-solid: #141415;
   --bg-meta: rgba(255, 255, 255, 0.03);
   --bg-input: transparent;
@@ -68,7 +68,7 @@
   --bg-surface: #fcfcfb;
   --bg-surface-2: #f5f5f3;
   --bg-surface-elevated: #ffffff;
-  --bg-hud: rgba(252, 252, 251, 0.96);
+  --bg-hud: rgba(252, 252, 251, 0.9);
   --bg-hud-solid: #fcfcfb;
   --bg-meta: rgba(0, 0, 0, 0.025);
   --bg-input: transparent;

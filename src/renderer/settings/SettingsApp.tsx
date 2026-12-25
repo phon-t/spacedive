@@ -523,6 +523,26 @@ export function SettingsApp() {
                       }
                     />
                   </label>
+
+                  <label className="st-field">
+                    <span>Request timeout (seconds, default 180)</span>
+                    <input
+                      type="number"
+                      min={15}
+                      max={900}
+                      step={15}
+                      placeholder="180"
+                      value={selectedProvider.requestTimeoutSec ?? ''}
+                      onChange={(e) =>
+                        updateProvider(selectedProvider.id, {
+                          requestTimeoutSec:
+                            e.target.value === ''
+                              ? undefined
+                              : Math.max(15, Math.min(900, Number(e.target.value))),
+                        })
+                      }
+                    />
+                  </label>
                 </div>
               </div>
             </div>

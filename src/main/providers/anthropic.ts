@@ -7,6 +7,8 @@ import {
   joinUrl,
   parseJsonSafe,
   pickModel,
+  providerFetch,
+  resolveRequestTimeoutMs,
   type AgentTurnRequest,
   type AgentTurnResponse,
   type TurnModelAdapter,
@@ -123,9 +125,9 @@ export class AnthropicAdapter implements TurnModelAdapter {
     }
 
     const url = joinUrl(this.profile.baseUrl, '/messages');
-    const timeout = combineAbortWithTimeout(req.signal, 60000);
+    const timeout = combineAbortWithTimeout(req.signal, resolveRequestTimeoutMs(this.profile));
     try {
-      const res = await fetch(url, {
+      const res = await providerFetch(url, {
         method: 'POST',
         headers: buildAnthropicHeaders(this.profile),
         body: JSON.stringify(body),
@@ -188,9 +190,9 @@ export async function testAnthropic(profile: ProviderProfile): Promise<Connectio
     return { ok: false, latencyMs: 0, message: 'Enter an Anthropic API key first.' };
   }
   try {
-    const res = await fetch(`${joinUrl(profile.baseUrl, '/models')}?limit=100`, {
+    const res = await providerFetch(`${joinUrl(profile.baseUrl, '/models')}?limit=100`, {
       headers: buildAnthropicHeaders(profile),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000),
     });
     const latencyMs = Date.now() - start;
     if (!res.ok) {

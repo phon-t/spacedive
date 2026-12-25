@@ -7,6 +7,8 @@ import {
   joinUrl,
   parseJsonSafe,
   pickModel,
+  providerFetch,
+  resolveRequestTimeoutMs,
   type AgentTurnRequest,
   type AgentTurnResponse,
   type TurnModelAdapter,
@@ -110,9 +112,9 @@ export class GeminiAdapter implements TurnModelAdapter {
       body.tools = [{ functionDeclarations: toGeminiFunctionDeclarations(req.tools) }];
     }
 
-    const timeout = combineAbortWithTimeout(req.signal, 60000);
+    const timeout = combineAbortWithTimeout(req.signal, resolveRequestTimeoutMs(this.profile));
     try {
-      const res = await fetch(url, {
+      const res = await providerFetch(url, {
         method: 'POST',
         headers: buildGeminiHeaders(this.profile),
         body: JSON.stringify(body),
@@ -189,9 +191,9 @@ export async function testGemini(profile: ProviderProfile): Promise<ConnectionTe
   }
   try {
     const base = normalizeGeminiRestBase(profile.baseUrl);
-    const res = await fetch(joinUrl(base, '/models?pageSize=200'), {
+    const res = await providerFetch(joinUrl(base, '/models?pageSize=200'), {
       headers: buildGeminiHeaders(profile),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000),
     });
     const latencyMs = Date.now() - start;
     if (!res.ok) {

@@ -78,7 +78,10 @@ export function HudApp() {
 
   useEffect(() => {
     void spaceDive.getSnapshot().then(setSnap);
-    void spaceDive.getSettings().then((s) => setTheme(s.theme));
+    void spaceDive.getSettings().then((s) => {
+      setTheme(s.theme);
+      if (typeof s.hudExpanded === 'boolean') setExpanded(s.hudExpanded);
+    });
 
     const offSnap = spaceDive.onSnapshot(setSnap);
     const offSettings = spaceDive.onSettings((s) => setTheme(s.theme));
@@ -440,7 +443,13 @@ export function HudApp() {
           <button
             type="button"
             className="sd-icon-btn"
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() =>
+              setExpanded((v) => {
+                const next = !v;
+                void spaceDive.updateSettings({ hudExpanded: next });
+                return next;
+              })
+            }
             title={expanded ? 'Collapse bar' : 'Expand session, timeline & macros'}
             aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
           >
@@ -558,9 +567,14 @@ export function HudApp() {
       {!expanded && !snap.pendingConfirmation && slashSuggestions.length === 0 && snap.statusLine !== 'Ready' && (
         <div className={`sd-compact-status state-${snap.state}`}>
           <span>{snap.statusLine}</span>
+          {snap.canRetry && (
+            <button type="button" onClick={() => void spaceDive.retryLastTurn()}>
+              Retry
+            </button>
+          )}
           {snap.lastError && (
             <button type="button" onClick={() => void spaceDive.openSettings()}>
-              Open Settings
+              Settings
             </button>
           )}
         </div>
@@ -605,12 +619,26 @@ export function HudApp() {
 
           {drawerTab === 'session' && (
             <div className="sd-transcript" role="tabpanel">
-              {snap.transcript.map((entry) => (
+              {snap.transcript.map((entry, idx) => (
                 <div
                   key={entry.id}
                   className={`sd-msg role-${entry.role} ${entry.status ? `status-${entry.status}` : ''}`}
                 >
                   <span>{entry.text}</span>
+                  {entry.status === 'error' &&
+                    snap.canRetry &&
+                    idx === snap.transcript.length - 1 && (
+                      <div>
+                        <button
+                          type="button"
+                          className="sd-retry-btn"
+                          onClick={() => void spaceDive.retryLastTurn()}
+                        >
+                          <RotateCcw size={10} />
+                          <span>Retry step</span>
+                        </button>
+                      </div>
+                    )}
                 </div>
               ))}
               <div ref={transcriptEndRef} />

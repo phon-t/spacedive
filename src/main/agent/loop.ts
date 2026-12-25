@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { MODEL_SPEED_PROFILES, NOTE_COLOR_PRESETS } from '../../shared/defaults';
+import { deriveProviderDisplayLabel } from '../../shared/provider-label';
 import { assessToolCallRisk } from '../../shared/safety';
 import { parseSlashCommand } from '../../shared/slash';
 import {
@@ -32,7 +33,13 @@ import type {
   TranscriptEntry,
 } from '../../shared/types';
 import type { ActionExecutor } from '../input/executor';
-import { calculateTurnCost, type AgentTurnMessage, type TurnModelAdapter } from '../providers/base';
+import { sleepAbortable } from '../input/types';
+import {
+  calculateTurnCost,
+  isTransientError,
+  type AgentTurnMessage,
+  type TurnModelAdapter,
+} from '../providers/base';
 import {
   createRealtimeSession,
   createTurnAdapter,
@@ -75,6 +82,8 @@ export class AgentLoop {
   private costKnown = false;
   private costIsFree = false;
   private taskEnded = true;
+  private canRetry = false;
+  private lastSource: 'text' | 'voice' = 'text';
   private statusLine = 'Ready';
   private lastError?: string;
   private failedHotkeys: string[] = [];
@@ -184,7 +193,7 @@ export class AgentLoop {
       replyMode: settings.replyMode ?? (settings.autoSpeakReplies ? 'voice' : 'text'),
       muted: this.muted,
       speaking: this.speaking,
-      activeProviderName: provider.name,
+      activeProviderName: deriveProviderDisplayLabel(provider),
       activeModel,
       isRealtime: isRealtimeProvider(provider),
       actionSpeed: settings.actionSpeed,
@@ -197,6 +206,7 @@ export class AgentLoop {
       costIsFree: this.costIsFree,
       visionEnabled: provider.supportsVision,
       dryRun: Boolean(settings.dryRun),
+      canRetry: this.canRetry,
       skippedFrames: this.frameDiff.skippedCount,
       overlayStyle: { ...settings.overlayStyle },
       lastError: this.lastError,
@@ -652,6 +662,7 @@ export class AgentLoop {
     this.lastLatencyMs = undefined;
     this.budgetWarning = undefined;
     this.lastError = undefined;
+    this.canRetry = false;
     this.messages = [];
     this.transcript = [];
     this.timeline = [];
@@ -669,6 +680,17 @@ export class AgentLoop {
     }
     this.deps.clearSession?.();
     this.emit();
+  }
+
+  /** Resumes from the exact failed step keeping conversation context intact. */
+  async retryLastTurn(): Promise<void> {
+    if (this.activeRun || this.messages.length === 0) return;
+    this.lastError = undefined;
+    this.canRetry = false;
+    this.taskEnded = false;
+    this.addTranscript('system', 'Retrying failed step…');
+    this.emit();
+    await this.runTurnLoop(undefined, this.lastSource);
   }
 
   async sendUserText(text: string, source: 'text' | 'voice' = 'text'): Promise<void> {
@@ -715,13 +737,14 @@ export class AgentLoop {
     await this.runTurnLoop(clean, source);
   }
 
-  private async runTurnLoop(initialPrompt: string, source: 'text' | 'voice'): Promise<void> {
+  private async runTurnLoop(initialPrompt: string | undefined, source: 'text' | 'voice'): Promise<void> {
     this.activeRun = true;
     let promptText: string | undefined = initialPrompt;
     let promptSource = source;
+    let resumeExisting = initialPrompt === undefined && this.messages.length > 0;
 
     try {
-      while (promptText) {
+      while (promptText || resumeExisting) {
         const controller = new AbortController();
         this.abortController = controller;
         this.queuedSteering = undefined;
@@ -733,24 +756,27 @@ export class AgentLoop {
         const turnDisplay = this.deps.resolveDisplay(settings.preferredDisplayId);
         const tools = getToolsForMode(settings.mode);
 
-        this.state = 'thinking';
-        this.statusLine = 'Observing screen…';
-        this.emit();
+        if (promptText) {
+          this.state = 'thinking';
+          this.statusLine = 'Observing screen…';
+          this.emit();
 
-        let frame: CaptureFrame | undefined;
-        try {
-          frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
-        } catch (err) {
-          this.addTranscript(
-            'system',
-            `Screen capture unavailable (${err instanceof Error ? err.message : String(err)}). Continuing text-only.`,
-            { status: 'error' },
-          );
+          let frame: CaptureFrame | undefined;
+          try {
+            frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+          } catch (err) {
+            this.addTranscript(
+              'system',
+              `Screen capture unavailable (${err instanceof Error ? err.message : String(err)}). Continuing text-only.`,
+              { status: 'error' },
+            );
+          }
+
+          this.messages.push({ role: 'user', text: promptText, image: frame });
+          this.pruneHistory();
+          promptText = undefined;
         }
-
-        this.messages.push({ role: 'user', text: promptText, image: frame });
-        this.pruneHistory();
-        promptText = undefined;
+        resumeExisting = false;
 
         let finished = false;
         while (!finished && !controller.signal.aborted) {
@@ -785,33 +811,55 @@ export class AgentLoop {
           const t0 = Date.now();
           let resp;
           let usedProviderKind: ProviderProfile['kind'] = adapter.profile.kind;
+          const runWithRetry = async (target: TurnModelAdapter, label: string) => {
+            const maxAttempts = 3;
+            let lastErr: unknown;
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              if (controller.signal.aborted) {
+                throw new Error('Aborted');
+              }
+              try {
+                return await target.runTurn({
+                  systemPrompt,
+                  messages: this.messages,
+                  tools,
+                  modelSpeed: currentSettings.modelSpeed,
+                  signal: controller.signal,
+                });
+              } catch (err) {
+                lastErr = err;
+                const userAborted = controller.signal.aborted;
+                const retryable = !userAborted && isTransientError(err);
+                if (!retryable || attempt >= maxAttempts) {
+                  throw err;
+                }
+                const nextAttempt = attempt + 1;
+                const delayMs = attempt === 1 ? 1500 : 3500;
+                this.statusLine = `Retrying ${label}… ${nextAttempt}/${maxAttempts}`;
+                this.pushTimeline('plan', `Retrying… ${nextAttempt}/${maxAttempts}`, 'running');
+                this.emit();
+                await sleepAbortable(delayMs, controller.signal);
+              }
+            }
+            throw lastErr;
+          };
+
           try {
-            resp = await adapter.runTurn({
-              systemPrompt,
-              messages: this.messages,
-              tools,
-              modelSpeed: currentSettings.modelSpeed,
-              signal: controller.signal,
-            });
+            resp = await runWithRetry(adapter, activeModelLabel);
           } catch (primaryErr) {
             const fb = !controller.signal.aborted ? this.getFallbackProvider(provider.id) : null;
             if (!fb) throw primaryErr;
+            const fbLabel = deriveProviderDisplayLabel(fb);
             this.addTranscript(
               'system',
-              `Primary provider failed — failing over to ${fb.name} (${fb.model}).`,
+              `Primary provider failed — failing over to ${fbLabel} (${fb.model}).`,
               { status: 'paused' },
             );
-            this.pushTimeline('plan', `Failover → ${fb.name}`, 'running');
+            this.pushTimeline('plan', `Failover → ${fbLabel}`, 'running');
             this.emit();
             const fbAdapter = adapterFactory(fb);
             usedProviderKind = fbAdapter.profile.kind;
-            resp = await fbAdapter.runTurn({
-              systemPrompt,
-              messages: this.messages,
-              tools,
-              modelSpeed: currentSettings.modelSpeed,
-              signal: controller.signal,
-            });
+            resp = await runWithRetry(fbAdapter, fb.model || fbLabel);
           }
 
           const turnMs = Date.now() - t0;
@@ -869,9 +917,10 @@ export class AgentLoop {
           const results: ToolResult[] = [];
           const answeredIds = new Set<string>();
           let denied = false;
+          let reobserve = false;
           try {
             for (const call of resp.toolCalls) {
-              if (controller.signal.aborted || denied) break;
+              if (controller.signal.aborted || denied || reobserve) break;
               const tr = await this.executeSingleTool(call, controller.signal, turnDisplay);
               results.push(tr);
               answeredIds.add(call.id);
@@ -894,6 +943,7 @@ export class AgentLoop {
               if (call.name === 'finish') {
                 finished = true;
                 this.taskEnded = true;
+                this.canRetry = false;
                 this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
                 this.statusLine = String(call.args.summary ?? 'Task complete');
                 break;
@@ -902,6 +952,15 @@ export class AgentLoop {
                 finished = true;
                 this.taskEnded = true;
                 break;
+              }
+              // Guard against blind chained menu clicks (e.g. clicking a submenu before confirming it opened).
+              if (
+                tr.ok &&
+                (call.name === 'click' || call.name === 'double_click' || call.name === 'right_click') &&
+                resp.toolCalls.length > answeredIds.size &&
+                tr.imageBase64
+              ) {
+                reobserve = true;
               }
             }
           } finally {
@@ -913,7 +972,9 @@ export class AgentLoop {
                   ok: false,
                   output: denied
                     ? 'Skipped because the previous action was denied by the user.'
-                    : 'Skipped because execution was interrupted.',
+                    : reobserve
+                      ? 'Paused batch so you can verify the updated screenshot (confirm menu/window state) before the next click.'
+                      : 'Skipped because execution was interrupted.',
                 });
               }
             }
@@ -926,16 +987,17 @@ export class AgentLoop {
         }
 
         if (this.queuedSteering) {
-          const next = this.queuedSteering;
+          const next: { text: string; source: 'text' | 'voice' } = this.queuedSteering;
           this.queuedSteering = undefined;
           promptText = next.text;
           promptSource = next.source;
           this.taskEnded = false;
+          this.canRetry = false;
         }
       }
     } catch (err) {
       if (this.queuedSteering) {
-        const next = this.queuedSteering;
+        const next: { text: string; source: 'text' | 'voice' } = this.queuedSteering;
         this.queuedSteering = undefined;
         promptText = next.text;
         this.activeRun = false;
@@ -944,12 +1006,15 @@ export class AgentLoop {
       }
       if (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted')) {
         this.taskEnded = true;
+        this.canRetry = false;
         if (this.state === 'thinking' || this.state === 'acting') {
           this.state = 'paused';
           this.statusLine = 'Paused';
         }
       } else {
         this.taskEnded = true;
+        this.canRetry = this.messages.length > 0;
+        this.lastSource = promptSource;
         const msg = err instanceof Error ? err.message : String(err);
         this.lastError = msg;
         this.state = 'error';

@@ -57,6 +57,21 @@ function createTrayIcon(): Electron.NativeImage {
   return img.resize({ width: 18, height: 18 });
 }
 
+const envProxy =
+  process.env.HTTPS_PROXY ||
+  process.env.https_proxy ||
+  process.env.HTTP_PROXY ||
+  process.env.http_proxy ||
+  process.env.ALL_PROXY ||
+  process.env.all_proxy;
+if (envProxy?.trim()) {
+  app.commandLine.appendSwitch('proxy-server', envProxy.trim());
+}
+const envNoProxy = process.env.NO_PROXY || process.env.no_proxy;
+if (envNoProxy?.trim()) {
+  app.commandLine.appendSwitch('proxy-bypass-list', envNoProxy.trim());
+}
+
 const singleLock = app.requestSingleInstanceLock();
 if (!singleLock) {
   app.quit();
@@ -220,6 +235,7 @@ if (!singleLock) {
 
     ipcMain.handle('sd:start-session', () => loop.startSession());
     ipcMain.handle('sd:new-session', () => loop.newSession());
+    ipcMain.handle('sd:retry-last-turn', () => loop.retryLastTurn());
     ipcMain.handle('sd:stop-session', (_e, reason?: string) => loop.stopSession(reason));
     ipcMain.handle('sd:send-user-text', (_e, text: string, source?: 'text' | 'voice') =>
       loop.sendUserText(text, source),

@@ -24,6 +24,7 @@ const api: SpaceDiveAPI = {
 
   startSession: () => ipcRenderer.invoke('sd:start-session'),
   newSession: () => ipcRenderer.invoke('sd:new-session'),
+  retryLastTurn: () => ipcRenderer.invoke('sd:retry-last-turn'),
   stopSession: (reason?: string) => ipcRenderer.invoke('sd:stop-session', reason),
   sendUserText: (text: string, source?: 'text' | 'voice') => ipcRenderer.invoke('sd:send-user-text', text, source),
   interrupt: (reason?: string) => ipcRenderer.invoke('sd:interrupt', reason),

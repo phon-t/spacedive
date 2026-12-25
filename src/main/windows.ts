@@ -11,8 +11,8 @@ function getRendererEntry(file: string): string {
 
 export function createHudWindow(excludeFromCapture: boolean): BrowserWindow {
   const primary = screen.getPrimaryDisplay().workArea;
-  const width = 472;
-  const height = 74;
+  const width = 436;
+  const height = 70;
 
   const win = new BrowserWindow({
     width,
@@ -117,7 +117,7 @@ export function createSettingsWindow(): BrowserWindow {
 export function resizeHudHeight(win: BrowserWindow, heightPx: number): void {
   if (win.isDestroyed()) return;
   const [currentW] = win.getSize();
-  const clampedH = Math.max(66, Math.min(620, Math.round(heightPx)));
+  const clampedH = Math.max(64, Math.min(480, Math.round(heightPx)));
   const [, currentH] = win.getSize();
   if (Math.abs(currentH - clampedH) > 2) {
     win.setSize(currentW, clampedH, false);

@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, NOTE_COLOR_PRESETS } from '@shared/defaults';
+import { deriveProviderDisplayLabel } from '@shared/provider-label';
 import { assessToolCallRisk } from '@shared/safety';
 import { parseSlashCommand } from '@shared/slash';
 import type {
@@ -135,7 +136,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       replyMode: settings.replyMode ?? 'text',
       muted,
       speaking: false,
-      activeProviderName: provider.name,
+      activeProviderName: deriveProviderDisplayLabel(provider),
       activeModel:
         settings.modelSpeed === 'fastest' && provider.fastestModel
           ? provider.fastestModel
@@ -292,6 +293,11 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       cursor = { visible: false, x: 0.5, y: 0.5, mode: settings.mode };
       state = 'idle';
       statusLine = 'Ready';
+      emit();
+    },
+    retryLastTurn: async () => {
+      statusLine = 'Ready';
+      state = 'paused';
       emit();
     },
     stopSession: async (reason = 'Stopped') => {
