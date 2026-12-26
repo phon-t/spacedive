@@ -1,7 +1,7 @@
 # SpaceDive
 
 <p align="center">
-  <img src="assets/mascot.gif" alt="SpaceDive flame skull mascot" width="320" />
+  <img src="assets/mascot.gif?v=2" alt="SpaceDive flame skull mascot" width="320" />
 </p>
 
 **SpaceDive** is an open-source, clean-room, cross-platform (**macOS, Windows, and Linux**) real-time voice and text computer-use desktop agent that works with **any AI model API**.
