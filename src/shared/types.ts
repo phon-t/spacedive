@@ -140,6 +140,10 @@ export interface SafetyConfig {
   customConfirmKeywords: string[];
   /** Actions auto-approved for the rest of the session (kept in RAM only). */
   sessionAllowedCategories: RiskCategory[];
+  /** Internal one-time migration marker ensuring mouse movement never stops runs by default. */
+  mouseTakeoverOffV2Applied?: boolean;
+  /** Internal one-time migration marker switching confirmTimeoutSec default from 30 -> 0. */
+  confirmNoTimeoutV2Applied?: boolean;
 }
 
 export interface UsageBudgetConfig {
@@ -356,6 +360,11 @@ export interface SessionSnapshot {
   actionSpeed: ActionSpeed;
   modelSpeed: ModelSpeed;
   stepCount: number;
+  taskStepCount?: number;
+  taskStepLimit?: number;
+  taskCapReached?: boolean;
+  canResume?: boolean;
+  queuedPrompt?: string;
   elapsedSec: number;
   lastLatencyMs?: number;
   lastTimings?: {
@@ -487,6 +496,8 @@ export interface SpaceDiveAPI {
   startSession(): Promise<void>;
   newSession(): Promise<void>;
   retryLastTurn(): Promise<void>;
+  resumeSession(): Promise<void>;
+  extendTaskSteps(extra?: number): Promise<void>;
   stopSession(reason?: string): Promise<void>;
   sendUserText(text: string, source?: 'text' | 'voice'): Promise<void>;
   interrupt(reason?: string): Promise<void>;

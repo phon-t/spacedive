@@ -302,6 +302,8 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       statusLine = 'Ready';
       emit();
     },
+    resumeSession: async () => undefined,
+    extendTaskSteps: async () => undefined,
     retryLastTurn: async () => {
       statusLine = 'Ready';
       state = 'paused';

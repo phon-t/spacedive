@@ -52,6 +52,7 @@ import { FrameDiffDetector } from './frame-diff';
 import { normalizeZoomRegion, type ZoomRegion1000 } from './grounding';
 import { GroundingCache } from './grounding-cache';
 import { parseInstantCommand } from './instant';
+import { LoopGuard } from './loop-guard';
 import { buildSystemPrompt } from './prompt';
 import { computeEncodedFrameDelta } from './visual-proof';
 
@@ -104,6 +105,10 @@ export class AgentLoop {
   private muted = false;
   private speaking = false;
   private stepCount = 0;
+  private taskStepCount = 0;
+  private extraTaskSteps = 0;
+  private taskCapReached = false;
+  private canResume = false;
   private sessionStartedAt = 0;
   private lastLatencyMs?: number;
   private lastTimings?: {
@@ -133,6 +138,7 @@ export class AgentLoop {
   private sessionAllowedCategories = new Set<RiskCategory>();
   private frameDiff = new FrameDiffDetector();
   private groundingCache = new GroundingCache(12);
+  private loopGuard = new LoopGuard();
   private lastUiElements: UiElement[] = [];
   private lastFrameBase64?: string;
   private cursor: ActionCursorState = {
@@ -238,6 +244,13 @@ export class AgentLoop {
       actionSpeed: settings.actionSpeed,
       modelSpeed: settings.modelSpeed,
       stepCount: this.stepCount,
+      taskStepCount: this.taskStepCount,
+      taskStepLimit: settings.usage.maxStepsPerTask > 0
+        ? settings.usage.maxStepsPerTask + this.extraTaskSteps
+        : undefined,
+      taskCapReached: this.taskCapReached,
+      canResume: this.canResume,
+      queuedPrompt: this.queuedSteering?.text,
       elapsedSec,
       lastLatencyMs: this.lastLatencyMs,
       estimatedCostUsd: this.estimatedCostUsd,
@@ -348,15 +361,19 @@ export class AgentLoop {
     const settings = this.deps.getSettings();
     const { maxSessionMinutes, maxStepsPerTask, warnThreshold } = settings.usage;
     this.budgetWarning = undefined;
+    this.taskCapReached = false;
 
     if (maxStepsPerTask > 0) {
-      const ratio = this.stepCount / maxStepsPerTask;
+      const limit = maxStepsPerTask + this.extraTaskSteps;
+      const ratio = this.taskStepCount / limit;
       if (ratio >= 1) {
-        this.budgetWarning = `Paused at ${maxStepsPerTask} steps (task step limit).`;
+        this.taskCapReached = true;
+        this.canResume = true;
+        this.budgetWarning = `Paused at ${limit} steps for this task. Click Continue (+25) or send a new prompt.`;
         return true;
       }
       if (ratio >= warnThreshold) {
-        this.budgetWarning = `${this.stepCount}/${maxStepsPerTask} steps used for this task.`;
+        this.budgetWarning = `${this.taskStepCount}/${limit} steps used for this task.`;
       }
     }
 
@@ -364,6 +381,7 @@ export class AgentLoop {
       const elapsedMin = (Date.now() - this.sessionStartedAt) / 60000;
       const ratio = elapsedMin / maxSessionMinutes;
       if (ratio >= 1) {
+        this.canResume = true;
         this.budgetWarning = `Session reached ${maxSessionMinutes}m soft budget cap.`;
         return true;
       }
@@ -383,6 +401,10 @@ export class AgentLoop {
       this.transcript = [];
       this.timeline = [];
       this.stepCount = 0;
+      this.taskStepCount = 0;
+      this.extraTaskSteps = 0;
+      this.taskCapReached = false;
+      this.canResume = false;
       this.estimatedCostUsd = 0;
       this.costKnown = false;
       this.costIsFree = false;
@@ -391,6 +413,7 @@ export class AgentLoop {
       this.lastError = undefined;
       this.sessionAllowedCategories.clear();
       this.frameDiff.reset();
+      this.loopGuard.reset();
       this.deps.executor.resetCursorBaseline();
     }
     if (!this.elapsedTimer) {
@@ -705,6 +728,10 @@ export class AgentLoop {
     this.sessionId = randomUUID();
     this.sessionStartedAt = 0;
     this.stepCount = 0;
+    this.taskStepCount = 0;
+    this.extraTaskSteps = 0;
+    this.taskCapReached = false;
+    this.canResume = false;
     this.estimatedCostUsd = 0;
     this.costKnown = false;
     this.costIsFree = false;
@@ -718,6 +745,7 @@ export class AgentLoop {
     this.annotations = [];
     this.sessionAllowedCategories.clear();
     this.frameDiff.reset();
+    this.loopGuard.reset();
     this.deps.executor.resetCursorBaseline();
     this.deps.onOverlayResetInteractive?.();
     this.taskEnded = true;
@@ -731,15 +759,54 @@ export class AgentLoop {
     this.emit();
   }
 
-  /** Resumes from the exact failed step keeping conversation context intact. */
+  /** Resumes from the exact failed/paused step keeping conversation context intact. */
   async retryLastTurn(): Promise<void> {
     if (this.activeRun || this.messages.length === 0) return;
     this.lastError = undefined;
     this.canRetry = false;
+    this.canResume = false;
     this.taskEnded = false;
+    this.deps.executor.resetCursorBaseline();
     this.addTranscript('system', 'Retrying failed step…');
     this.emit();
     await this.runTurnLoop(undefined, this.lastSource);
+  }
+
+  /** Un-wedges a paused session (e.g. after mouse takeover, deny, or step cap) and resumes cleanly. */
+  async resumeSession(): Promise<void> {
+    if (this.activeRun) return;
+    this.deps.executor.resetCursorBaseline();
+    this.lastError = undefined;
+    this.canResume = false;
+    this.canRetry = false;
+    if (this.taskCapReached) {
+      this.extraTaskSteps += 25;
+      this.taskCapReached = false;
+      this.budgetWarning = undefined;
+    }
+    if (this.messages.length === 0) {
+      this.state = 'paused';
+      this.statusLine = 'Ready — type an instruction to continue';
+      this.emit();
+      return;
+    }
+    this.taskEnded = false;
+    this.addTranscript('system', 'Resuming…');
+    this.emit();
+    await this.runTurnLoop(undefined, this.lastSource);
+  }
+
+  /** Grants extra steps to the current task when the per-task cap is reached and immediately resumes. */
+  async extendTaskSteps(extra = 25): Promise<void> {
+    const safeExtra = Math.max(5, Math.min(200, Math.round(extra || 25)));
+    this.extraTaskSteps += safeExtra;
+    this.taskCapReached = false;
+    this.budgetWarning = undefined;
+    this.addTranscript('system', `Added +${safeExtra} steps for this task.`);
+    this.emit();
+    if (!this.activeRun && this.messages.length > 0) {
+      await this.resumeSession();
+    }
   }
 
   async sendUserText(text: string, source: 'text' | 'voice' = 'text'): Promise<void> {
@@ -755,6 +822,9 @@ export class AgentLoop {
 
     this.ensureSessionStarted();
     this.lastError = undefined;
+    this.canResume = false;
+    this.taskCapReached = false;
+    this.deps.executor.resetCursorBaseline();
 
     if (this.realtime) {
       this.addTranscript('user', clean, { source });
@@ -771,14 +841,19 @@ export class AgentLoop {
       this.queuedSteering = { text: clean, source };
       this.abortController?.abort();
       this.clearPendingConfirm('deny');
-      this.statusLine = 'Redirecting with your new instruction…';
+      this.statusLine = `Queued: ${clean.slice(0, 60)}`;
       this.emit();
       return;
     }
 
-    // Start fresh LLM context after a finished, denied, aborted, or failed task to prevent context bleed.
+    // Start fresh LLM context & per-task step budget after a finished, denied, aborted, or failed task.
     if (this.taskEnded) {
       this.messages = [];
+      this.taskStepCount = 0;
+      this.extraTaskSteps = 0;
+      this.taskCapReached = false;
+      this.budgetWarning = undefined;
+      this.loopGuard.reset();
       this.taskEnded = false;
     }
 
@@ -1041,6 +1116,7 @@ export class AgentLoop {
             turnCaptureMs = 0;
             this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
             this.statusLine = resp.text ? resp.text.slice(0, 72) : 'Waiting for your next instruction';
+            this.taskEnded = true;
             finished = true;
             break;
           }
@@ -1221,7 +1297,13 @@ export class AgentLoop {
     if (risk.requiresConfirm) {
       const decision = await this.awaitConfirmation(call, summary, risk);
       if (decision === 'deny' || signal.aborted) {
+        this.canResume = !signal.aborted;
         this.addTranscript('action', `Denied: ${summary}`, { source: 'tool', status: 'blocked' });
+        if (!signal.aborted) {
+          const note = `Skipped "${summary}" as requested. Tell me how you'd like to proceed or click Resume to continue another way.`;
+          this.addTranscript('assistant', note, { source: 'tool' });
+          this.showSpeechOnScreen(note);
+        }
         return {
           toolCallId: call.id,
           name: call.name,
@@ -1235,6 +1317,7 @@ export class AgentLoop {
     }
 
     this.stepCount++;
+    this.taskStepCount++;
 
     if (call.name === 'clear_annotations') {
       this.clearAnnotations();
@@ -1459,20 +1542,39 @@ export class AgentLoop {
             signal,
           },
         );
-      const outcome = this.deps.withInputTargetReady
-        ? await this.deps.withInputTargetReady(
-            {
-              point: { x: target.x / 1000, y: target.y / 1000 },
-              display,
-              dryRun: settings.dryRun,
-            },
-            execClickEl,
-          )
-        : await execClickEl();
+      let outcome: { driverUsed: string; supersededByHuman: boolean };
+      try {
+        outcome = this.deps.withInputTargetReady
+          ? await this.deps.withInputTargetReady(
+              {
+                point: { x: target.x / 1000, y: target.y / 1000 },
+                display,
+                dryRun: settings.dryRun,
+              },
+              execClickEl,
+            )
+          : await execClickEl();
+      } catch (err) {
+        if (signal.aborted || (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted'))) {
+          throw err;
+        }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.addTranscript('action', `Click element failed (recovering): #${target.ref} — ${errMsg}`, {
+          source: 'tool',
+          status: 'error',
+        });
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: `Failed to click #${target.ref} "${target.name}": ${errMsg}. Refresh read_ui_tree or use click/zoom_region instead.`,
+        };
+      }
       if (outcome.supersededByHuman) {
         this.state = 'paused';
+        this.canResume = true;
         this.statusLine = 'Paused — you moved the mouse';
-        this.addTranscript('system', this.statusLine, { status: 'paused' });
+        this.addTranscript('system', 'Paused — you moved the mouse. Type a message or click Resume to continue.', { status: 'paused' });
         this.emit();
         return {
           toolCallId: call.id,
@@ -1527,6 +1629,13 @@ export class AgentLoop {
       this.statusLine = summary;
       this.emit();
 
+      let waitWarning = '';
+      if (computerAction.type === 'wait') {
+        const wv = this.loopGuard.recordWait(computerAction.durationMs ?? 400);
+        computerAction.durationMs = wv.clampedMs;
+        if (wv.warning) waitWarning = ` ${wv.warning}`;
+      }
+
       const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
       const isKeyboard =
         computerAction.type === 'type_text' ||
@@ -1545,17 +1654,57 @@ export class AgentLoop {
           mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
           signal,
         });
-      const outcome = this.deps.withInputTargetReady
-        ? await this.deps.withInputTargetReady(
-            { isKeyboard, point, display, dryRun: settings.dryRun },
-            runExec,
-          )
-        : await runExec();
+
+      let outcome: { driverUsed: string; supersededByHuman: boolean };
+      try {
+        outcome = this.deps.withInputTargetReady
+          ? await this.deps.withInputTargetReady(
+              { isKeyboard, point, display, dryRun: settings.dryRun },
+              runExec,
+            )
+          : await runExec();
+      } catch (err) {
+        if (signal.aborted || (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted'))) {
+          throw err;
+        }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.addTranscript('action', `Action failed (recovering): ${summary} — ${errMsg}`, {
+          source: 'tool',
+          status: 'error',
+        });
+        let recoveryFrame: CaptureFrame | undefined;
+        if (!skipPostCapture) {
+          try {
+            recoveryFrame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+            if (recoveryFrame?.base64) this.lastFrameBase64 = recoveryFrame.base64;
+          } catch {
+            // Optional recovery screenshot
+          }
+        }
+        const verdict = this.loopGuard.recordAction(call, { ok: false, visualChanged: false });
+        if (verdict.shouldPause) {
+          this.state = 'paused';
+          this.canResume = true;
+          this.statusLine = verdict.warning ?? 'Paused — repeated action failures';
+          this.addTranscript('assistant', this.statusLine, { source: 'tool' });
+          this.showSpeechOnScreen(this.statusLine);
+          this.emit();
+        }
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: `Action "${summary}" failed: ${errMsg}. Do NOT repeat the exact same action — try a different coordinate (e.g. center of screen), keyboard shortcut (e.g. Page_Down/ArrowDown/Tab/Enter), reload, or alternative approach.${verdict.warning ? ` ${verdict.warning}` : ''}`,
+          imageBase64: recoveryFrame?.base64,
+          imageMime: recoveryFrame?.mimeType,
+        };
+      }
 
       if (outcome.supersededByHuman) {
         this.state = 'paused';
+        this.canResume = true;
         this.statusLine = 'Paused — you moved the mouse';
-        this.addTranscript('system', this.statusLine, { status: 'paused' });
+        this.addTranscript('system', 'Paused — you moved the mouse. Type a message or click Resume to continue.', { status: 'paused' });
         this.emit();
         return {
           toolCallId: call.id,
@@ -1604,6 +1753,19 @@ export class AgentLoop {
         proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
       }
 
+      const verdict = this.loopGuard.recordAction(call, {
+        ok: true,
+        visualChanged: delta ? delta.changed : true,
+      });
+      if (verdict.shouldPause) {
+        this.state = 'paused';
+        this.canResume = true;
+        this.statusLine = verdict.warning ?? 'Paused — no progress detected';
+        this.addTranscript('assistant', this.statusLine, { source: 'tool' });
+        this.showSpeechOnScreen(this.statusLine);
+        this.emit();
+      }
+
       const verifyNote =
         markPoint && frame
           ? ` Verify the magenta crosshair at (${Math.round(markPoint.x * 1000)}, ${Math.round(markPoint.y * 1000)}) hit the intended element; if off-target, adjust directly from the marker.`
@@ -1613,7 +1775,7 @@ export class AgentLoop {
         toolCallId: call.id,
         name: call.name,
         ok: true,
-        output: `Executed: ${summary} via ${outcome.driverUsed}.${proofNote}${verifyNote}`,
+        output: `Executed: ${summary} via ${outcome.driverUsed}.${proofNote}${waitWarning}${verdict.warning ? ` ${verdict.warning}` : ''}${verifyNote}`,
         imageBase64: frame?.base64,
         imageMime: frame?.mimeType,
       };

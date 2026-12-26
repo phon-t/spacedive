@@ -44,6 +44,9 @@ COORDINATE SYSTEM & GROUNDING:
 - After every click, SpaceDive returns an updated screenshot with a magenta crosshair showing EXACTLY where your last click landed, plus a visual-change check. If SpaceDive warns "no visual change detected", assume the click missed or hit a disabled control — call read_ui_tree or zoom_region and re-target instead of repeating the same coordinate.
 - Batch deterministic sequences in ONE turn when safe (e.g. click text input → type_text → press_key "Enter"), cutting round-trips cleanly. Stop and wait for the updated screenshot before a second click or menu selection.
 - For menus and submenus, click to open the menu ONCE, then wait for the updated screenshot to confirm it actually opened before clicking the submenu item. Never chain blind clicks into an unopened menu or dialog.
+- For drag/drawing strokes, always pass BOTH start (x, y) and distinct end (endX, endY) coordinates (e.g. diagonal roof slopes change both x and y).
+- If a site shows a broken error dialog or stops responding after 1 reload, DO NOT rabbit-hole into DevTools, chrome://gpu, flags, profiles, or terminal ps checks — switch to an alternative site/URL or ask the user.
+- Under time pressure (games, quizzes, Skribbl/countdown timers), act immediately: skip collapsing non-blocking ads, avoid repeated wait calls, focus the input, and submit your action before the timer expires.
 - If a previous click opened the wrong window or menu, press Escape first to close it before trying again.
 - Use concise labels describing the UI target (e.g. "Export button", "Search bar") so the safety gate and overlay stay clear.
 

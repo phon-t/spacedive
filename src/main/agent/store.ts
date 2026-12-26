@@ -136,6 +136,18 @@ export class SpaceDiveStore {
           safety: {
             ...DEFAULT_SETTINGS.safety,
             ...(raw.settings.safety ?? {}),
+            humanInputPriority: raw.settings.safety?.mouseTakeoverOffV2Applied
+              ? Boolean(raw.settings.safety.humanInputPriority)
+              : false,
+            mouseTakeoverOffV2Applied: true,
+            confirmTimeoutSec: raw.settings.safety?.confirmNoTimeoutV2Applied
+              ? (typeof raw.settings.safety.confirmTimeoutSec === 'number'
+                  ? raw.settings.safety.confirmTimeoutSec
+                  : 0)
+              : (raw.settings.safety?.confirmTimeoutSec === 30
+                  ? 0
+                  : (raw.settings.safety?.confirmTimeoutSec ?? 0)),
+            confirmNoTimeoutV2Applied: true,
             sessionAllowedCategories: [],
           },
           usage: { ...DEFAULT_SETTINGS.usage, ...(raw.settings.usage ?? {}) },
@@ -286,7 +298,14 @@ export class SpaceDiveStore {
         ? { ...this.settings.overlayStyle, ...patch.overlayStyle }
         : this.settings.overlayStyle,
       hotkeys: patch.hotkeys ? { ...this.settings.hotkeys, ...patch.hotkeys } : this.settings.hotkeys,
-      safety: patch.safety ? { ...this.settings.safety, ...patch.safety } : this.settings.safety,
+      safety: patch.safety
+        ? {
+            ...this.settings.safety,
+            ...patch.safety,
+            mouseTakeoverOffV2Applied: true,
+            confirmNoTimeoutV2Applied: true,
+          }
+        : this.settings.safety,
       usage: patch.usage ? { ...this.settings.usage, ...patch.usage } : this.settings.usage,
       privacy: patch.privacy
         ? { ...this.settings.privacy, ...patch.privacy, screenShareDefaultV2Applied: true }

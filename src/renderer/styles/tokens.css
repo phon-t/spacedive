@@ -239,3 +239,77 @@ input[type='checkbox']:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* Safe Markdown rendering + typewriter caret (shared by HUD & on-screen speech/notes) */
+.sd-md-root {
+  display: inline;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.sd-md-p + .sd-md-p,
+.sd-md-p + .sd-md-list,
+.sd-md-list + .sd-md-p,
+.sd-md-pre + .sd-md-p,
+.sd-md-p + .sd-md-pre {
+  margin-top: 5px;
+}
+
+.sd-md-h {
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  margin-top: 4px;
+  margin-bottom: 2px;
+}
+.sd-md-h1 { font-size: 1.15em; }
+.sd-md-h2 { font-size: 1.06em; }
+.sd-md-h3 { font-size: 1em; opacity: 0.92; }
+
+.sd-md-list {
+  margin: 3px 0;
+  padding-left: 18px;
+}
+.sd-md-list li + li {
+  margin-top: 2px;
+}
+
+.sd-md-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.16);
+}
+
+.sd-md-pre {
+  margin: 4px 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.08);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  line-height: 1.4;
+}
+
+.sd-md-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.9;
+}
+
+@keyframes sd-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.sd-type-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: currentColor;
+  opacity: 0.8;
+  animation: sd-caret-blink 0.72s steps(1, end) infinite;
+}

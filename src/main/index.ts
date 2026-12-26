@@ -84,8 +84,15 @@ function withHiddenForCapture<T>(
 ): Promise<T> {
   if (excludeAlways) return fn();
   const run = async (): Promise<T> => {
-    const wins = [hudWin, overlayWin].filter((w): w is BrowserWindow => alive(w) && w.isVisible());
-    const useOpacityFallback = process.platform === 'linux';
+    const isLinux = process.platform === 'linux';
+    const wins = [hudWin, overlayWin].filter((w): w is BrowserWindow => {
+      if (!alive(w) || !w.isVisible()) return false;
+      // On software-rendered Linux (e.g. XFCE VM), strobing setOpacity(0/1) on the slim
+      // floating HUD causes visible flicker every step. Only hide overlayWin or an expanded HUD.
+      if (isLinux && w === hudWin && w.getBounds().height <= 140) return false;
+      return true;
+    });
+    const useOpacityFallback = isLinux;
     if (captureHideDepth === 0 && wins.length > 0) {
       for (const w of wins) {
         if (useOpacityFallback) {
@@ -94,7 +101,7 @@ function withHiddenForCapture<T>(
           w.setContentProtection(true);
         }
       }
-      await sleepMs(useOpacityFallback ? 24 : 18);
+      await sleepMs(useOpacityFallback ? 20 : 18);
     }
     captureHideDepth++;
     try {
@@ -497,6 +504,8 @@ if (!singleLock) {
     ipcMain.handle('sd:start-session', () => loop.startSession());
     ipcMain.handle('sd:new-session', () => loop.newSession());
     ipcMain.handle('sd:retry-last-turn', () => loop.retryLastTurn());
+    ipcMain.handle('sd:resume-session', () => loop.resumeSession());
+    ipcMain.handle('sd:extend-task-steps', (_e, extra?: number) => loop.extendTaskSteps(extra));
     ipcMain.handle('sd:stop-session', (_e, reason?: string) => loop.stopSession(reason));
     ipcMain.handle('sd:send-user-text', (_e, text: string, source?: 'text' | 'voice') =>
       loop.sendUserText(text, source),

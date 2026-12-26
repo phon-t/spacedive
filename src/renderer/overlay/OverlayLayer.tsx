@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS } from '@shared/defaults';
 import type { ActionCursorState, CursorStyle, OverlayAnnotation } from '@shared/types';
 import { X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { MarkdownText } from '../components/MarkdownText';
 import { resolveCursorColors, VirtualCursorGlyph } from './VirtualCursor';
 
 interface OverlayLayerProps {
@@ -300,7 +301,7 @@ export function OverlayLayer({
               >
                 <X size={11} strokeWidth={2.5} />
               </button>
-              <span className="sd-note-text">{ann.text}</span>
+              <MarkdownText text={ann.text ?? ''} typewriter={isSpeech || Boolean(ann.text && ann.text.length > 0)} className="sd-note-text" />
             </div>
           );
         }

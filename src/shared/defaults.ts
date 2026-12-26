@@ -286,8 +286,9 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   },
   safety: {
     confirmHighRisk: true,
-    confirmTimeoutSec: 30,
-    // Off by default so DPI rounding or trackpad jitter never interrupts runs.
+    // 0 = wait cleanly for human approval instead of silently auto-denying after 30s.
+    confirmTimeoutSec: 0,
+    // Off by default so mouse movement/jitter never interrupts runs.
     humanInputPriority: false,
     mouseTakeoverThresholdPx: 72,
     customConfirmKeywords: [],

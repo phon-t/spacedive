@@ -519,15 +519,18 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
         y: norm1000ToUnit(a.y),
         label: typeof a.label === 'string' ? a.label : undefined,
       };
-    case 'drag':
+    case 'drag': {
+      const endXRaw = a.endX ?? a.x2 ?? a.toX ?? a.targetX ?? a.x;
+      const endYRaw = a.endY ?? a.y2 ?? a.toY ?? a.targetY ?? a.y;
       return {
         type: 'drag',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
-        endX: norm1000ToUnit(a.endX),
-        endY: norm1000ToUnit(a.endY),
+        endX: norm1000ToUnit(endXRaw),
+        endY: norm1000ToUnit(endYRaw),
         label: typeof a.label === 'string' ? a.label : undefined,
       };
+    }
     case 'scroll':
       return {
         type: 'scroll',

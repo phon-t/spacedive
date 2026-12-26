@@ -61,6 +61,27 @@ const WIN_LAUNCH_MAP: Record<string, string> = {
   paint: 'mspaint.exe',
 };
 
+const LINUX_LAUNCH_ALIASES: Record<string, string[]> = {
+  chrome: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'],
+  'google chrome': ['google-chrome', 'google-chrome-stable', 'chromium'],
+  brave: ['brave-browser', 'brave'],
+  firefox: ['firefox', 'firefox-esr'],
+  edge: ['microsoft-edge', 'microsoft-edge-stable'],
+  vscode: ['code'],
+  'vs code': ['code'],
+  code: ['code'],
+  mousepad: ['mousepad', 'org.xfce.mousepad'],
+  notepad: ['mousepad', 'gedit', 'xed', 'kate', 'org.xfce.mousepad'],
+  'text editor': ['mousepad', 'gedit', 'org.xfce.mousepad'],
+  terminal: ['xfce4-terminal', 'gnome-terminal', 'konsole', 'x-terminal-emulator', 'kitty', 'alacritty'],
+  files: ['thunar', 'nautilus', 'dolphin', 'pcmanfm'],
+  'file manager': ['thunar', 'nautilus', 'dolphin'],
+  explorer: ['thunar', 'nautilus', 'dolphin'],
+  paint: ['gimp', 'kolourpaint', 'mtpaint', 'pinta'],
+  calculator: ['galculator', 'gnome-calculator', 'qalculate-gtk', 'mate-calc'],
+  calc: ['galculator', 'gnome-calculator', 'qalculate-gtk'],
+};
+
 export function normalizeAppQuery(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').slice(0, 80);
 }
@@ -233,13 +254,35 @@ async function focusAppLinux(
   }
 
   if (launchIfMissing) {
-    try {
-      await execFileAsync('gtk-launch', [query.toLowerCase()], { timeout: 3000, signal });
-      return { ok: true, message: `Launched "${query}".`, matchedTitle: query };
-    } catch {
-      // ignore
+    const lower = query.toLowerCase();
+    const candidates = Array.from(
+      new Set([...(LINUX_LAUNCH_ALIASES[lower] ?? []), lower, query]),
+    );
+    for (const c of candidates) {
+      try {
+        await execFileAsync('gtk-launch', [c], { timeout: 2500, signal });
+        return { ok: true, message: `Launched "${query}".`, matchedTitle: query };
+      } catch {
+        // Try direct executable via detached spawn below
+      }
+    }
+    const { spawn } = await import('node:child_process');
+    for (const bin of candidates) {
+      try {
+        await execFileAsync('which', [bin], { timeout: 1500, signal });
+        const child = spawn(bin, [], { detached: true, stdio: 'ignore' });
+        child.unref();
+        return { ok: true, message: `Launched "${query}".`, matchedTitle: query };
+      } catch {
+        // Try next candidate
+      }
     }
   }
 
-  return { ok: false, message: `Could not find open window matching "${query}".` };
+  return {
+    ok: false,
+    message: launchIfMissing
+      ? `Could not find or launch "${query}".`
+      : `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.`,
+  };
 }

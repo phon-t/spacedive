@@ -47,6 +47,19 @@ async function hasBinary(bin: string): Promise<boolean> {
   }
 }
 
+export function clampScrollPx(x: number, y: number, display: DisplayInfo, margin = 32): { x: number; y: number } {
+  const safeMarginX = Math.min(margin, Math.floor(display.bounds.width / 8));
+  const safeMarginY = Math.min(margin, Math.floor(display.bounds.height / 8));
+  const minX = display.bounds.x + safeMarginX;
+  const maxX = display.bounds.x + Math.max(safeMarginX, display.bounds.width - 1 - safeMarginX);
+  const minY = display.bounds.y + safeMarginY;
+  const maxY = display.bounds.y + Math.max(safeMarginY, display.bounds.height - 1 - safeMarginY);
+  return {
+    x: Math.max(minX, Math.min(maxX, Math.round(x))),
+    y: Math.max(minY, Math.min(maxY, Math.round(y))),
+  };
+}
+
 export class LinuxInputDriver implements InputDriver {
   private backend: 'xdotool' | 'ydotool' | 'none' = 'none';
   private checked = false;
@@ -124,17 +137,38 @@ export class LinuxInputDriver implements InputDriver {
       case 'drag': {
         const start = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const end = normToDisplayPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
-        const steps = 6;
-        const stepSec = Math.max(0.01, opts.dragDurationMs / steps / 1000).toFixed(3);
-        const chain: string[] = ['mousemove', '--sync', String(start.x), String(start.y), 'mousedown', '1'];
+        const steps = 10;
+        const stepSec = Math.max(0.012, opts.dragDurationMs / steps / 1000).toFixed(3);
+        const chain: string[] = [
+          'mousemove', '--sync', String(start.x), String(start.y),
+          'sleep', '0.040',
+          'mousedown', '1',
+          'sleep', '0.030',
+        ];
         for (let i = 1; i <= steps; i++) {
           const ix = Math.round(start.x + ((end.x - start.x) * i) / steps);
           const iy = Math.round(start.y + ((end.y - start.y) * i) / steps);
           chain.push('sleep', stepSec, 'mousemove', '--sync', String(ix), String(iy));
         }
+        chain.push('sleep', '0.040');
         chain.push('mouseup', '1');
         try {
           await this.run('xdotool', chain, opts.signal);
+        } catch (dragErr) {
+          // Retry once without --sync for canvases/software-rendered X11 VMs.
+          const fallbackChain: string[] = [
+            'mousemove', String(start.x), String(start.y),
+            'mousedown', '1',
+            'sleep', '0.040',
+            'mousemove', String(end.x), String(end.y),
+            'sleep', '0.040',
+            'mouseup', '1',
+          ];
+          try {
+            await this.run('xdotool', fallbackChain, opts.signal);
+          } catch {
+            throw dragErr;
+          }
         } finally {
           // Guarantee button release if aborted mid-chain
           if (opts.signal.aborted) {
@@ -144,21 +178,79 @@ export class LinuxInputDriver implements InputDriver {
         break;
       }
       case 'scroll': {
-        const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
+        const raw = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
+        const { x, y } = clampScrollPx(raw.x, raw.y, display);
         const dy = Math.round(action.dy ?? 0);
         const dx = Math.round(action.dx ?? 0);
-        const chain: string[] = ['mousemove', '--sync', String(x), String(y)];
-        if (dy !== 0) {
-          const btn = dy > 0 ? '5' : '4';
-          const count = Math.min(20, Math.max(1, Math.abs(dy)));
-          chain.push('click', '--repeat', String(count), '--delay', '15', btn);
+        const attempts: Array<() => Promise<void>> = [
+          // 1) Fast batched xdotool scroll at clamped coords.
+          async () => {
+            const chain: string[] = ['mousemove', '--sync', String(x), String(y)];
+            if (dy !== 0) {
+              chain.push('click', '--repeat', String(Math.min(12, Math.max(1, Math.abs(dy)))), '--delay', '18', dy > 0 ? '5' : '4');
+            }
+            if (dx !== 0) {
+              chain.push('click', '--repeat', String(Math.min(12, Math.max(1, Math.abs(dx)))), '--delay', '18', dx > 0 ? '7' : '6');
+            }
+            await this.run('xdotool', chain, opts.signal);
+          },
+          // 2) Fallback without --sync / --repeat (avoids X11 edge/scrollbar hangs at right edge).
+          async () => {
+            await this.run('xdotool', ['mousemove', String(x), String(y)], opts.signal);
+            const yCount = Math.min(8, Math.abs(dy));
+            const yBtn = dy > 0 ? '5' : '4';
+            for (let i = 0; i < yCount; i++) {
+              checkAborted(opts.signal);
+              await this.run('xdotool', ['click', yBtn], opts.signal);
+            }
+            const xCount = Math.min(8, Math.abs(dx));
+            const xBtn = dx > 0 ? '7' : '6';
+            for (let i = 0; i < xCount; i++) {
+              checkAborted(opts.signal);
+              await this.run('xdotool', ['click', xBtn], opts.signal);
+            }
+          },
+          // 3) Center-of-display wheel scroll fallback.
+          async () => {
+            const cx = Math.round(display.bounds.x + display.bounds.width * 0.5);
+            const cy = Math.round(display.bounds.y + display.bounds.height * 0.5);
+            await this.run('xdotool', ['mousemove', String(cx), String(cy)], opts.signal);
+            if (dy !== 0) {
+              await this.run(
+                'xdotool',
+                ['click', '--repeat', String(Math.min(6, Math.max(1, Math.abs(dy)))), '--delay', '25', dy > 0 ? '5' : '4'],
+                opts.signal,
+              );
+            }
+          },
+          // 4) Keyboard scroll fallback (never crashes a task on stubborn X11 panes).
+          async () => {
+            if (dy !== 0) {
+              const key = Math.abs(dy) >= 4 ? (dy > 0 ? 'Page_Down' : 'Page_Up') : (dy > 0 ? 'Down' : 'Up');
+              const reps = Math.min(4, Math.max(1, Math.abs(dy) >= 4 ? 1 : Math.abs(dy)));
+              await this.run('xdotool', ['key', '--clearmodifiers', '--repeat', String(reps), '--', key], opts.signal);
+            } else if (dx !== 0) {
+              await this.run('xdotool', ['key', '--clearmodifiers', '--', dx > 0 ? 'Right' : 'Left'], opts.signal);
+            }
+          },
+        ];
+
+        let lastErr: unknown;
+        let succeeded = false;
+        for (const fn of attempts) {
+          checkAborted(opts.signal);
+          try {
+            await fn();
+            succeeded = true;
+            break;
+          } catch (err) {
+            if (opts.signal.aborted) throw err;
+            lastErr = err;
+          }
         }
-        if (dx !== 0) {
-          const btn = dx > 0 ? '7' : '6';
-          const count = Math.min(20, Math.max(1, Math.abs(dx)));
-          chain.push('click', '--repeat', String(count), '--delay', '15', btn);
+        if (!succeeded && lastErr) {
+          throw lastErr;
         }
-        await this.run('xdotool', chain, opts.signal);
         break;
       }
       case 'type_text': {

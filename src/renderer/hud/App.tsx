@@ -31,6 +31,7 @@ import { AudioEngine, speakTextFallback } from '../lib/audio';
 import { isElectronEnv, onPreviewAction, spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
 import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
+import { MarkdownText } from '../components/MarkdownText';
 import { OverlayLayer } from '../overlay/OverlayLayer';
 import { StudioSandbox, type StudioState } from './StudioSandbox';
 
@@ -208,7 +209,24 @@ export function HudApp() {
     }
   }, [snap?.transcript.length, expanded, drawerTab]);
 
-  // Renderer-side keyboard shortcuts (avoids duplicate main+renderer double-Esc triggers in Electron).
+  const [confirmRemainSec, setConfirmRemainSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    const exp = snap?.pendingConfirmation?.expiresAt;
+    if (!exp) {
+      setConfirmRemainSec(null);
+      return;
+    }
+    const tick = () => {
+      setConfirmRemainSec(Math.max(0, Math.ceil((exp - Date.now()) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [snap?.pendingConfirmation?.id, snap?.pendingConfirmation?.expiresAt]);
+
+  // Renderer-side keyboard shortcuts + printable keystroke capture so typing while
+  // collapsed to the mascot (after finish/idle/pause) is NEVER silently dropped.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!isElectronEnv && e.key === 'Escape' && !e.repeat) {
@@ -226,6 +244,20 @@ export function HudApp() {
         e.preventDefault();
         const cur = snapRef.current;
         if (cur) void spaceDive.setInputMode(cur.inputMode === 'voice' ? 'text' : 'voice');
+      } else if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key.length === 1 &&
+        document.activeElement !== inputRef.current &&
+        !(document.activeElement instanceof HTMLInputElement) &&
+        !(document.activeElement instanceof HTMLTextAreaElement)
+      ) {
+        // Auto-expand the chatbar and capture the typed character into the prompt box.
+        e.preventDefault();
+        setHovered(true);
+        setInput((prev) => prev + e.key);
+        setTimeout(() => inputRef.current?.focus(), 20);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -311,7 +343,13 @@ export function HudApp() {
       inputRef.current?.blur();
       setInputFocused(false);
     }
-    await spaceDive.sendUserText(text, 'text');
+    try {
+      await spaceDive.sendUserText(text, 'text');
+    } catch {
+      setInput(text);
+      setHovered(true);
+      setTimeout(() => inputRef.current?.focus(), 20);
+    }
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -422,6 +460,9 @@ export function HudApp() {
     Boolean(input.trim()) ||
     slashSuggestions.length > 0 ||
     Boolean(snap.pendingConfirmation) ||
+    Boolean(snap.taskCapReached) ||
+    Boolean(snap.canResume) ||
+    Boolean(snap.queuedPrompt) ||
     isListening;
 
   const showStepBelow =
@@ -705,7 +746,14 @@ export function HudApp() {
           <div className="sd-confirm-body">
             <span className="sd-confirm-dot" aria-hidden="true" />
             <div className="sd-confirm-copy">
-              <p className="sd-confirm-summary">{snap.pendingConfirmation.summary}</p>
+              <p className="sd-confirm-summary">
+                {snap.pendingConfirmation.summary}
+                {confirmRemainSec !== null && (
+                  <span className="mono" style={{ marginLeft: 8, opacity: 0.72, fontSize: 11 }}>
+                    ({confirmRemainSec}s)
+                  </span>
+                )}
+              </p>
               {snap.pendingConfirmation.risk.reason && (
                 <p className="sd-confirm-reason">{snap.pendingConfirmation.risk.reason}</p>
               )}
@@ -760,7 +808,13 @@ export function HudApp() {
       {showStepBelow && (
         <div className={`sd-step-pill state-${snap.state}`} role="status" aria-live="polite">
           <span className={`sd-step-dot state-${snap.state}`} aria-hidden="true" />
-          <span className="sd-step-text">{escNotice ? 'Stopped (Esc × 2)' : snap.statusLine}</span>
+          <span className="sd-step-text">
+            {escNotice
+              ? 'Stopped (Esc × 2)'
+              : snap.queuedPrompt
+                ? `Queued: ${snap.queuedPrompt}`
+                : snap.statusLine}
+          </span>
           {isBusy && (
             <button
               type="button"
@@ -770,6 +824,16 @@ export function HudApp() {
               aria-label="Stop running step"
             >
               <Square size={7.5} fill="currentColor" />
+            </button>
+          )}
+          {snap.taskCapReached && (
+            <button type="button" onClick={() => void spaceDive.extendTaskSteps(25)}>
+              Continue (+25)
+            </button>
+          )}
+          {!snap.taskCapReached && snap.state === 'paused' && snap.canResume && (
+            <button type="button" onClick={() => void spaceDive.resumeSession()}>
+              Resume
             </button>
           )}
           {snap.canRetry && (
@@ -931,7 +995,14 @@ export function HudApp() {
                   key={entry.id}
                   className={`sd-msg role-${entry.role} ${entry.status ? `status-${entry.status}` : ''}`}
                 >
-                  <span>{entry.text}</span>
+                  {entry.role === 'assistant' ? (
+                    <MarkdownText
+                      text={entry.text}
+                      typewriter={idx === snap.transcript.length - 1}
+                    />
+                  ) : (
+                    <span>{entry.text}</span>
+                  )}
                   {entry.status === 'error' &&
                     snap.canRetry &&
                     idx === snap.transcript.length - 1 && (
