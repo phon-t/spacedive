@@ -18,6 +18,7 @@ import {
   MicOff,
   Palette,
   Play,
+  Power,
   RotateCcw,
   Settings,
   Square,
@@ -25,7 +26,7 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioEngine, speakTextFallback } from '../lib/audio';
 import { isElectronEnv, onPreviewAction, spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
@@ -44,6 +45,9 @@ export function HudApp() {
   const [snap, setSnap] = useState<SessionSnapshot | null>(null);
   // Default to the sleek Skydive-style compact floating bar in BOTH Electron and preview!
   const [expanded, setExpanded] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
+  const [previewHidden, setPreviewHidden] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('session');
   const [input, setInput] = useState('');
   const [slashIdx, setSlashIdx] = useState(0);
@@ -71,6 +75,8 @@ export function HudApp() {
 
   const audioRef = useRef<AudioEngine | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEscRef = useRef(0);
   const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snapRef = useRef<SessionSnapshot | null>(null);
@@ -78,6 +84,12 @@ export function HudApp() {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   snapRef.current = snap;
+
+  const syncHudHeight = useCallback(() => {
+    if (!isElectronEnv || !shellRef.current) return;
+    const rect = shellRef.current.getBoundingClientRect();
+    void spaceDive.setHudHeight(Math.ceil(rect.height + 20));
+  }, []);
 
   useEffect(() => {
     const sync = (s: {
@@ -101,6 +113,9 @@ export function HudApp() {
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         void spaceDive.openSettings();
+      } else if (!isElectronEnv && (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setPreviewHidden((v) => !v);
       }
     };
     window.addEventListener('keydown', onShortcut);
@@ -144,22 +159,34 @@ export function HudApp() {
       offEsc();
       offPreview();
       if (escTimerRef.current) clearTimeout(escTimerRef.current);
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+      if (shrinkTimerRef.current) clearTimeout(shrinkTimerRef.current);
       audioRef.current?.dispose();
     };
   }, []);
 
   useEffect(() => applyTheme(theme, accentPreset), [theme, accentPreset]);
 
-  // Dynamically resize Electron HUD window to fit pill, slash popup, safety gate, or expanded drawer with zero clipping.
+  // Dynamically resize Electron HUD window to fit logo pill, chatbar, step pill, slash popup, safety gate, or expanded drawer.
   useEffect(() => {
     if (!isElectronEnv || !shellRef.current) return;
-    const ro = new ResizeObserver((entries) => {
-      const h = entries[0]?.contentRect.height ?? 56;
-      void spaceDive.setHudHeight(Math.ceil(h + 24));
-    });
+    const ro = new ResizeObserver(() => syncHudHeight());
     ro.observe(shellRef.current);
+    syncHudHeight();
     return () => ro.disconnect();
-  }, [snap !== null]);
+  }, [snap !== null, syncHudHeight]);
+
+  // Force an extra bounds resync after collapse/expand CSS transitions settle so
+  // no stale transparent hit-test area ever blocks clicks beneath the HUD.
+  useEffect(() => {
+    if (!isElectronEnv) return;
+    const raf = requestAnimationFrame(() => syncHudHeight());
+    if (shrinkTimerRef.current) clearTimeout(shrinkTimerRef.current);
+    shrinkTimerRef.current = setTimeout(() => {
+      syncHudHeight();
+    }, 220);
+    return () => cancelAnimationFrame(raf);
+  }, [expanded, hovered, inputFocused, snap?.pendingConfirmation, snap?.statusLine, syncHudHeight]);
 
   useEffect(() => {
     if (expanded && drawerTab === 'session') {
@@ -335,120 +362,187 @@ export function HudApp() {
       ? `rgba(252, 252, 251, ${hudOpacity})`
       : `rgba(20, 20, 21, ${hudOpacity})`;
 
+  const autoCollapse = hudAppearance.autoCollapse !== false;
+  const barOpen =
+    !autoCollapse ||
+    hovered ||
+    expanded ||
+    inputFocused ||
+    Boolean(input.trim()) ||
+    slashSuggestions.length > 0 ||
+    Boolean(snap.pendingConfirmation) ||
+    isListening;
+
+  const showStepBelow =
+    !expanded &&
+    !snap.pendingConfirmation &&
+    slashSuggestions.length === 0 &&
+    (isBusy || isListening || (snap.statusLine !== 'Ready' && Boolean(snap.statusLine)));
+
+  const handleShellEnter = () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    setHovered(true);
+    if (isElectronEnv) void spaceDive.setHudInteractive(true);
+  };
+
+  const handleShellLeave = () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = setTimeout(() => {
+      setHovered(false);
+    }, 240);
+    if (isElectronEnv) void spaceDive.setHudInteractive(false);
+  };
+
+  if (previewHidden && !isElectronEnv) {
+    return (
+      <div className="sd-studio-stage">
+        <div className="sd-hidden-toast">
+          SpaceDive chatbar hidden — press <kbd>Ctrl/⌘ + Shift + H</kbd> to bring it back
+        </div>
+      </div>
+    );
+  }
+
   const shellContent = (
     <div
       ref={shellRef}
-      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'} corner-${hudAppearance.corner}`}
+      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'} ${barOpen ? 'bar-open' : 'bar-logo'} corner-${hudAppearance.corner}`}
       style={{
-        width: `${hudWidth}px`,
+        width: barOpen ? `${hudWidth}px` : 'auto',
         ['--bg-hud' as string]: hudBgStyle,
       }}
+      onMouseEnter={handleShellEnter}
+      onMouseLeave={handleShellLeave}
     >
-      {/* Ultra-slim minimalist floating command bar — extras live inside expanded drawer */}
-      <div className="sd-hud-bar">
-        <div
-          className={`sd-orb state-${snap.state}`}
-          title={`SpaceDive — ${snap.statusLine}`}
-          role="status"
-          aria-label={`SpaceDive status: ${snap.statusLine}`}
+      {!barOpen ? (
+        /* Skydive-style resting SpaceDive logo badge — hover to reveal chatbar */
+        <button
+          type="button"
+          className={`sd-logo-dock state-${snap.state}`}
+          onClick={() => {
+            setHovered(true);
+            setTimeout(() => inputRef.current?.focus(), 40);
+          }}
+          onFocus={() => setHovered(true)}
+          title={`SpaceDive — ${snap.statusLine} (hover to type · Ctrl/Cmd+Shift+H to hide)`}
+          aria-label="Hover or click to expand SpaceDive chatbar"
         >
-          <span className="sd-orb-ring" />
-          <span className="sd-orb-core" />
-        </div>
-
-        {snap.inputMode === 'voice' && !snap.muted ? (
-          <button
-            type="button"
-            className="sd-voice-strip"
-            onClick={() => void spaceDive.setInputMode('text')}
-            title="Switch to typing (Ctrl/Cmd+Shift+D)"
-            aria-label="Listening in voice mode. Click to switch to typing."
+          <span className="sd-logo-mark" aria-hidden="true">
+            <span className="sd-logo-ring" />
+            <span className="sd-logo-core" />
+          </span>
+          {isBusy && <span className="sd-logo-live-dot" aria-hidden="true" />}
+        </button>
+      ) : (
+        /* Ultra-slim minimalist floating command bar — extras live inside expanded drawer */
+        <div className="sd-hud-bar">
+          <div
+            className={`sd-orb state-${snap.state}`}
+            title={`SpaceDive — ${snap.statusLine}`}
+            role="status"
+            aria-label={`SpaceDive status: ${snap.statusLine}`}
           >
-            <span className="sd-waveform">
-              {waveBars.map((scale, i) => {
-                const h = isListening
-                  ? Math.max(4, Math.round(6 + (micLevel > 0.04 ? micLevel : 0.48) * 14 * scale))
-                  : 4;
-                return (
-                  <span
-                    key={i}
-                    className={`sd-wave-bar ${isListening ? 'live' : ''}`}
-                    style={{ height: `${h}px`, animationDelay: `${i * 85}ms` }}
-                  />
-                );
-              })}
-            </span>
-            <span className="sd-voice-status">
-              {escNotice ? 'Stopped (Esc × 2)' : snap.statusLine}
-            </span>
-          </button>
-        ) : (
-          <form className="sd-input-form" onSubmit={(e) => void handleSubmit(e)}>
-            <input
-              ref={inputRef}
-              id="spacedive-prompt-input"
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder={
-                escNotice
-                  ? 'Stopped (Esc × 2)'
-                  : isBusy
-                    ? 'Steer or redirect…'
-                    : 'Ask SpaceDive…'
-              }
-              autoComplete="off"
-              aria-label="Instruction for SpaceDive"
-            />
-            {input.trim() && (
-              <button type="submit" className="sd-send-btn" aria-label="Send instruction">
-                <ArrowUp size={12} strokeWidth={2.4} />
-              </button>
-            )}
-          </form>
-        )}
+            <span className="sd-orb-ring" />
+            <span className="sd-orb-core" />
+          </div>
 
-        <div className="sd-bar-actions">
-          {(isBusy || isListening) && (
+          {snap.inputMode === 'voice' && !snap.muted ? (
             <button
               type="button"
-              className="sd-icon-btn stop"
-              onClick={() => void handleStop()}
-              title="Stop (Esc × 2)"
-              aria-label="Stop SpaceDive"
+              className="sd-voice-strip"
+              onClick={() => void spaceDive.setInputMode('text')}
+              title="Switch to typing (Ctrl/Cmd+Shift+D)"
+              aria-label="Listening in voice mode. Click to switch to typing."
             >
-              <Square size={8.5} fill="currentColor" />
+              <span className="sd-waveform">
+                {waveBars.map((scale, i) => {
+                  const h = isListening
+                    ? Math.max(4, Math.round(6 + (micLevel > 0.04 ? micLevel : 0.48) * 14 * scale))
+                    : 4;
+                  return (
+                    <span
+                      key={i}
+                      className={`sd-wave-bar ${isListening ? 'live' : ''}`}
+                      style={{ height: `${h}px`, animationDelay: `${i * 85}ms` }}
+                    />
+                  );
+                })}
+              </span>
+              <span className="sd-voice-status">
+                {escNotice ? 'Stopped (Esc × 2)' : snap.statusLine}
+              </span>
             </button>
+          ) : (
+            <form className="sd-input-form" onSubmit={(e) => void handleSubmit(e)}>
+              <input
+                ref={inputRef}
+                id="spacedive-prompt-input"
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleInputKeyDown}
+                onFocus={() => setInputFocused(true)}
+                onBlur={() => setInputFocused(false)}
+                placeholder={
+                  escNotice
+                    ? 'Stopped (Esc × 2)'
+                    : isBusy
+                      ? 'Steer or redirect…'
+                      : 'Ask SpaceDive…'
+                }
+                autoComplete="off"
+                aria-label="Instruction for SpaceDive"
+              />
+              {input.trim() && (
+                <button type="submit" className="sd-send-btn" aria-label="Send instruction">
+                  <ArrowUp size={12} strokeWidth={2.4} />
+                </button>
+              )}
+            </form>
           )}
 
-          <button
-            type="button"
-            className="sd-icon-btn"
-            onClick={() => void spaceDive.openSettings()}
-            title="Settings (Ctrl/Cmd + ,)"
-            aria-label="Open Settings"
-          >
-            <Settings size={13} strokeWidth={1.75} />
-          </button>
+          <div className="sd-bar-actions">
+            {(isBusy || isListening) && (
+              <button
+                type="button"
+                className="sd-icon-btn stop"
+                onClick={() => void handleStop()}
+                title="Stop (Esc × 2)"
+                aria-label="Stop SpaceDive"
+              >
+                <Square size={8.5} fill="currentColor" />
+              </button>
+            )}
 
-          <button
-            type="button"
-            className="sd-icon-btn"
-            onClick={() =>
-              setExpanded((v) => {
-                const next = !v;
-                void spaceDive.updateSettings({ hudExpanded: next });
-                return next;
-              })
-            }
-            title={expanded ? 'Collapse bar' : 'Expand controls, session & macros'}
-            aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
-          >
-            {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
-          </button>
+            <button
+              type="button"
+              className="sd-icon-btn"
+              onClick={() => void spaceDive.openSettings()}
+              title="Settings (Ctrl/Cmd + ,)"
+              aria-label="Open Settings"
+            >
+              <Settings size={13} strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              className="sd-icon-btn"
+              onClick={() =>
+                setExpanded((v) => {
+                  const next = !v;
+                  void spaceDive.setHudExpanded(next);
+                  void spaceDive.updateSettings({ hudExpanded: next });
+                  return next;
+                })
+              }
+              title={expanded ? 'Collapse bar' : 'Expand controls, session & macros'}
+              aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
+            >
+              {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Keyboard-Navigable Slash Command Palette (ALWAYS visible even when collapsed!) */}
       {slashSuggestions.length > 0 && (
@@ -527,7 +621,7 @@ export function HudApp() {
       )}
 
       {/* Loud warning if active provider has vision disabled */}
-      {snap.visionEnabled === false && (
+      {snap.visionEnabled === false && barOpen && (
         <div className="sd-compact-status state-warn" role="alert">
           <span>Vision is off — SpaceDive cannot see your screen</span>
           <button type="button" onClick={() => void spaceDive.openSettings()}>
@@ -536,27 +630,39 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Subtle indicator when dry-run / simulated cursor is active */}
-      {snap.dryRun && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
-        <div className="sd-compact-status">
-          <span>Dry-run mode — cursor &amp; clicks are simulated</span>
-        </div>
-      )}
-
-      {/* Single-line subtle reply/status toast when collapsed */}
-      {!expanded && !snap.pendingConfirmation && slashSuggestions.length === 0 && snap.statusLine !== 'Ready' && (
-        <div className={`sd-compact-status state-${snap.state}`}>
-          <span>{snap.statusLine}</span>
+      {/* Skydive-style live step indicator directly below SpaceDive logo when working */}
+      {showStepBelow && (
+        <div className={`sd-step-pill state-${snap.state}`} role="status" aria-live="polite">
+          <span className={`sd-step-dot state-${snap.state}`} aria-hidden="true" />
+          <span className="sd-step-text">{escNotice ? 'Stopped (Esc × 2)' : snap.statusLine}</span>
+          {isBusy && (
+            <button
+              type="button"
+              className="sd-step-stop"
+              onClick={() => void handleStop()}
+              title="Stop (Esc × 2)"
+              aria-label="Stop running step"
+            >
+              <Square size={7.5} fill="currentColor" />
+            </button>
+          )}
           {snap.canRetry && (
             <button type="button" onClick={() => void spaceDive.retryLastTurn()}>
               Retry
             </button>
           )}
-          {snap.lastError && (
+          {snap.lastError && !snap.canRetry && (
             <button type="button" onClick={() => void spaceDive.openSettings()}>
               Settings
             </button>
           )}
+        </div>
+      )}
+
+      {/* Subtle indicator when dry-run / simulated cursor is active */}
+      {snap.dryRun && barOpen && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
+        <div className="sd-compact-status">
+          <span>Dry-run mode — cursor &amp; clicks are simulated</span>
         </div>
       )}
 
@@ -621,15 +727,26 @@ export function HudApp() {
                 )}
               </button>
               {isElectronEnv && (
-                <button
-                  type="button"
-                  className="sd-icon-btn sm"
-                  onClick={() => void spaceDive.hideHud()}
-                  title="Hide bar (Ctrl/Cmd+Shift+Space to reopen)"
-                  aria-label="Hide SpaceDive"
-                >
-                  <EyeOff size={12} strokeWidth={1.75} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="sd-icon-btn sm"
+                    onClick={() => void spaceDive.hideHud()}
+                    title="Hide chatbar (Ctrl/Cmd+Shift+H to toggle)"
+                    aria-label="Hide SpaceDive"
+                  >
+                    <EyeOff size={12} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sd-icon-btn sm quit"
+                    onClick={() => void spaceDive.quitApp()}
+                    title="Quit SpaceDive"
+                    aria-label="Quit SpaceDive"
+                  >
+                    <Power size={12} strokeWidth={1.75} />
+                  </button>
+                </>
               )}
             </div>
           </div>

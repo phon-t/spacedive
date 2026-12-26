@@ -51,6 +51,8 @@ const api: SpaceDiveAPI = {
   hideHud: () => ipcRenderer.invoke('sd:hide-hud'),
   setHudExpanded: (expanded: boolean) => ipcRenderer.invoke('sd:set-hud-expanded', expanded),
   setHudHeight: (heightPx: number) => ipcRenderer.invoke('sd:set-hud-height', heightPx),
+  setHudInteractive: (interactive: boolean) => ipcRenderer.invoke('sd:set-hud-interactive', interactive),
+  quitApp: () => ipcRenderer.invoke('sd:quit-app'),
 
   onSnapshot: (cb: (snapshot: SessionSnapshot) => void) => {
     const listener = (_: unknown, snap: SessionSnapshot) => cb(snap);

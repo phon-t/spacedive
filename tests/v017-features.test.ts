@@ -50,6 +50,7 @@ describe('v0.1.7 onboarding, customization & virtual cursor', () => {
       width: 'slim',
       opacity: 0.88,
       corner: 'pill',
+      autoCollapse: true,
     });
     expect(HUD_WIDTH_PX.slim).toBeLessThan(HUD_WIDTH_PX.standard);
     expect(HUD_WIDTH_PX.standard).toBeLessThan(HUD_WIDTH_PX.wide);

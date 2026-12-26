@@ -1,5 +1,6 @@
 import { BrowserWindow, screen } from 'electron';
 import { join } from 'node:path';
+import { createAppIcon } from './tray-icon';
 
 function getPreloadPath(): string {
   return join(__dirname, 'preload.js');
@@ -9,22 +10,32 @@ function getRendererEntry(file: string): string {
   return join(__dirname, '../../dist-renderer', file);
 }
 
+export function supportsPointerForwarding(): boolean {
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
 export function createHudWindow(excludeFromCapture: boolean): BrowserWindow {
   const primary = screen.getPrimaryDisplay().workArea;
-  const width = 472;
-  const height = 62;
+  const width = 480;
+  const height = 64;
 
   const win = new BrowserWindow({
     width,
     height,
+    minWidth: 1,
+    minHeight: 1,
     x: Math.round(primary.x + (primary.width - width) / 2),
-    y: primary.y + 14,
+    y: primary.y + 12,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     resizable: false,
+    maximizable: false,
+    fullscreenable: false,
     skipTaskbar: false,
     hasShadow: false,
+    title: 'SpaceDive',
+    icon: createAppIcon(),
     backgroundColor: '#00000000',
     webPreferences: {
       preload: getPreloadPath(),
@@ -101,8 +112,9 @@ export function createSettingsWindow(): BrowserWindow {
     minWidth: 760,
     minHeight: 540,
     title: 'SpaceDive Settings',
+    icon: createAppIcon(),
     autoHideMenuBar: true,
-    backgroundColor: '#07090d',
+    backgroundColor: '#141415',
     webPreferences: {
       preload: getPreloadPath(),
       contextIsolation: true,
@@ -116,10 +128,14 @@ export function createSettingsWindow(): BrowserWindow {
 
 export function resizeHudHeight(win: BrowserWindow, heightPx: number): void {
   if (win.isDestroyed()) return;
-  const [currentW] = win.getSize();
-  const clampedH = Math.max(64, Math.min(480, Math.round(heightPx)));
-  const [, currentH] = win.getSize();
-  if (Math.abs(currentH - clampedH) > 2) {
-    win.setSize(currentW, clampedH, false);
-  }
+  const clampedH = Math.max(56, Math.min(520, Math.round(heightPx)));
+  const b = win.getBounds();
+  if (Math.abs(b.height - clampedH) <= 1) return;
+  // On Windows/Electron, non-resizable transparent windows can keep stale hit-test
+  // bounds when using setSize(); setBounds with explicit minHeight=1 + temporary
+  // resizable toggle guarantees the OS hit-test region shrinks back cleanly.
+  win.setMinimumSize(1, 1);
+  win.setResizable(true);
+  win.setBounds({ x: b.x, y: b.y, width: b.width, height: clampedH }, false);
+  win.setResizable(false);
 }

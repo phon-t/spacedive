@@ -393,12 +393,6 @@
   color: var(--text-secondary);
 }
 
-.ob-toggle input[type='checkbox'] {
-  accent-color: var(--accent);
-  width: 15px;
-  height: 15px;
-}
-
 .ob-look-row {
   display: flex;
   align-items: center;

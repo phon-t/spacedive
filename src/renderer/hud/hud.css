@@ -22,11 +22,195 @@
   max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
   color: var(--text-primary);
   font-size: 13px;
   -webkit-app-region: no-drag;
-  transition: width 0.16s ease;
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sd-hud-shell.bar-logo {
+  width: auto;
+}
+
+.sd-hud-shell.bar-open > .sd-hud-bar,
+.sd-hud-shell.bar-open > .sd-slash-pop,
+.sd-hud-shell.bar-open > .sd-confirm-card,
+.sd-hud-shell.bar-open > .sd-drawer,
+.sd-hud-shell.bar-open > .sd-compact-status {
+  width: 100%;
+}
+
+/* Skydive-style resting SpaceDive Logo Dock — hover reveals slim chatbar */
+.sd-logo-dock {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-hud);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: var(--shadow-hud), var(--specular-top);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sd-logo-dock:hover {
+  transform: scale(1.06);
+  border-color: var(--text-secondary);
+}
+
+.sd-logo-mark {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sd-logo-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 2px solid var(--text-primary);
+  opacity: 0.92;
+}
+
+.sd-logo-core {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: var(--text-primary);
+}
+
+.sd-logo-dock.state-thinking .sd-logo-ring,
+.sd-logo-dock.state-acting .sd-logo-ring {
+  border-color: var(--accent);
+  animation: sd-dot-pulse 1.15s ease-in-out infinite;
+}
+
+.sd-logo-dock.state-listening .sd-logo-core {
+  background: var(--status-ok);
+}
+
+.sd-logo-dock.state-error .sd-logo-core {
+  background: var(--status-danger);
+}
+
+.sd-logo-live-dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--status-ok);
+  border: 1.5px solid var(--bg-hud-solid);
+  animation: sd-dot-pulse 1.1s ease-in-out infinite;
+}
+
+/* Skydive-style live Step Pill directly below the SpaceDive logo */
+.sd-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 5px 10px 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-hud);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card), var(--specular-top);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sd-step-pill.state-error {
+  border-color: var(--status-danger-border);
+  color: var(--status-danger);
+}
+
+.sd-step-pill.state-paused {
+  border-color: var(--status-warn-border);
+}
+
+.sd-step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.sd-step-dot.state-thinking,
+.sd-step-dot.state-acting {
+  animation: sd-dot-pulse 1.05s ease-in-out infinite;
+}
+
+.sd-step-dot.state-listening { background: var(--status-ok); animation: sd-dot-pulse 1.3s ease-in-out infinite; }
+.sd-step-dot.state-error { background: var(--status-danger); }
+.sd-step-dot.state-paused,
+.sd-step-dot.state-awaiting_confirm { background: var(--status-warn); }
+
+.sd-step-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.sd-step-stop {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: none;
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.sd-step-stop:hover {
+  background: var(--status-danger);
+  color: #ffffff;
+}
+
+.sd-step-pill > button:not(.sd-step-stop) {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.sd-hidden-toast {
+  margin: auto;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--bg-hud);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.sd-icon-btn.quit:hover {
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
 }
 
 .sd-hud-bar {

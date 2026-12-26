@@ -60,12 +60,17 @@ export interface ProviderProfile {
   requestTimeoutSec?: number;
 }
 
+export type OverlayFontFamily = 'sans' | 'serif' | 'mono' | 'handwriting';
+export type OverlayFontWeight = 'normal' | 'medium' | 'semibold' | 'bold';
+
 export interface OverlayStyle {
   noteBackground: string;
   noteTextColor: string;
   accentColor: string;
   strokeWidth: number;
   fontSize: number;
+  fontFamily?: OverlayFontFamily;
+  fontWeight?: OverlayFontWeight;
 }
 
 export type CursorShape = 'skydive' | 'arrow' | 'dot' | 'crosshair' | 'ring';
@@ -90,10 +95,13 @@ export interface HudAppearance {
   /** Surface opacity for the floating bar & drawer (0.6..0.98). */
   opacity: number;
   corner: HudCornerStyle;
+  /** When true, rest as a tiny Skydive-style SpaceDive logo and expand to chatbar on hover. */
+  autoCollapse?: boolean;
 }
 
 export interface HotkeyConfig {
   toggleSession: string;
+  toggleHud?: string;
   switchInputMode: string;
   toggleMute: string;
   clearOverlay: string;
@@ -221,6 +229,14 @@ export interface OverlayAnnotation {
   background?: string;
   textColor?: string;
   strokeWidth?: number;
+  fontSize?: number;
+  fontFamily?: OverlayFontFamily | string;
+  fontWeight?: OverlayFontWeight | number;
+  maxWidth?: number;
+  padding?: number;
+  opacity?: number;
+  /** True for ephemeral white-backed spoken/assistant replies that auto-erase. */
+  isSpeech?: boolean;
   createdAt: number;
   expiresAt?: number;
 }
@@ -430,6 +446,8 @@ export interface SpaceDiveAPI {
   hideHud(): Promise<void>;
   setHudExpanded(expanded: boolean): Promise<void>;
   setHudHeight(heightPx: number): Promise<void>;
+  setHudInteractive(interactive: boolean): Promise<void>;
+  quitApp(): Promise<void>;
 
   // Event subscriptions
   onSnapshot(cb: (snapshot: SessionSnapshot) => void): () => void;

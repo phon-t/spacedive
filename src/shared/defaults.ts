@@ -274,9 +274,12 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
     accentColor: '#f4f4f5',
     strokeWidth: 1.5,
     fontSize: 12.5,
+    fontFamily: 'sans',
+    fontWeight: 'medium',
   },
   hotkeys: {
     toggleSession: 'CommandOrControl+Shift+Space',
+    toggleHud: 'CommandOrControl+Shift+H',
     switchInputMode: 'CommandOrControl+Shift+D',
     toggleMute: 'CommandOrControl+Shift+M',
     clearOverlay: 'CommandOrControl+Shift+C',
@@ -320,6 +323,7 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
     width: 'slim',
     opacity: 0.88,
     corner: 'pill',
+    autoCollapse: true,
   },
 };
 

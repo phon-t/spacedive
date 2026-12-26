@@ -1,5 +1,6 @@
 .settings-body {
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
   background: var(--bg-surface);
   color: var(--text-primary);
 }
@@ -7,11 +8,16 @@
 .st-layout {
   display: grid;
   grid-template-columns: 212px 1fr;
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
-/* Flat Monochrome Sidebar */
+/* Flat Monochrome Sidebar — Pinned while right pane scrolls */
 .st-sidebar {
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  overflow-y: auto;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
   padding: 20px 12px;
@@ -122,8 +128,9 @@
   font-weight: 500;
 }
 
-/* Main Content Area */
+/* Main Content Area — Scrolls independently next to pinned sidebar */
 .st-main {
+  height: 100vh;
   background: var(--bg-surface);
   padding: 36px 44px;
   max-width: 980px;
@@ -514,11 +521,8 @@
   cursor: pointer;
 }
 
-.st-toggle input[type='checkbox'] {
-  accent-color: var(--accent);
-  width: 15px;
-  height: 15px;
-  cursor: pointer;
+.st-toggle.full {
+  grid-column: 1 / -1;
 }
 
 .st-model-chips {
@@ -913,6 +917,7 @@ input[type='range']::-moz-range-thumb {
 }
 
 @media (max-width: 780px) {
+  .settings-body, .st-layout, .st-sidebar, .st-main { height: auto; overflow: visible; position: static; }
   .st-layout { grid-template-columns: 1fr; }
   .st-provider-grid { grid-template-columns: 1fr; }
   .st-option-cards,

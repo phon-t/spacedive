@@ -29,6 +29,7 @@ mac:
     NSAppleEventsUsageDescription: SpaceDive controls desktop apps only when you ask it to act in Act mode.
 
 win:
+  icon: build/icon.ico
   target:
     - target: portable
       arch: [x64]

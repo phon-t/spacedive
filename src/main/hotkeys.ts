@@ -3,6 +3,7 @@ import type { HotkeyConfig } from '../shared/types';
 
 export interface HotkeyHandlers {
   onToggleSession: () => void;
+  onToggleHud: () => void;
   onSwitchInputMode: () => void;
   onToggleMute: () => void;
   onClearOverlay: () => void;
@@ -15,8 +16,9 @@ export class HotkeyManager {
     this.unregisterAll();
     const failed: string[] = [];
 
-    const bindings: Array<[string, () => void]> = [
+    const bindings: Array<[string | undefined, () => void]> = [
       [config.toggleSession, handlers.onToggleSession],
+      [config.toggleHud, handlers.onToggleHud],
       [config.switchInputMode, handlers.onSwitchInputMode],
       [config.toggleMute, handlers.onToggleMute],
       [config.clearOverlay, handlers.onClearOverlay],

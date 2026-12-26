@@ -871,6 +871,15 @@ export function SettingsApp() {
                     onChange={(e) => patchHud({ opacity: Number(e.target.value) }, true)}
                   />
                 </label>
+
+                <label className="st-toggle full">
+                  <input
+                    type="checkbox"
+                    checked={hudAppearance.autoCollapse !== false}
+                    onChange={(e) => patchHud({ autoCollapse: e.target.checked })}
+                  />
+                  <span>Auto-collapse to SpaceDive logo (hover logo to expand chatbar; live steps appear underneath)</span>
+                </label>
               </div>
             </div>
 
@@ -917,13 +926,32 @@ export function SettingsApp() {
               >
                 Click Export here — hover the note&apos;s corner × anytime to dismiss.
               </div>
-              <div className="st-form-grid" style={{ maxWidth: 460, marginTop: 16 }}>
+              <div className="st-form-grid" style={{ maxWidth: 560, marginTop: 16 }}>
+                <label className="st-field">
+                  <span>Note Font</span>
+                  <select
+                    value={settings.overlayStyle.fontFamily ?? 'sans'}
+                    onChange={(e) =>
+                      void commit({
+                        overlayStyle: {
+                          ...settings.overlayStyle,
+                          fontFamily: e.target.value as 'sans' | 'serif' | 'mono' | 'handwriting',
+                        },
+                      })
+                    }
+                  >
+                    <option value="sans">Sans-serif (Clean)</option>
+                    <option value="serif">Serif (Editorial)</option>
+                    <option value="mono">Monospace (Code)</option>
+                    <option value="handwriting">Handwriting (Casual)</option>
+                  </select>
+                </label>
                 <label className="st-field">
                   <span>Note Font Size ({settings.overlayStyle.fontSize}px)</span>
                   <input
                     type="range"
                     min={11}
-                    max={20}
+                    max={32}
                     step={1}
                     value={settings.overlayStyle.fontSize}
                     onChange={(e) =>
@@ -944,7 +972,7 @@ export function SettingsApp() {
                   <input
                     type="range"
                     min={1}
-                    max={6}
+                    max={8}
                     step={0.5}
                     value={settings.overlayStyle.strokeWidth}
                     onChange={(e) =>
@@ -1230,6 +1258,17 @@ export function SettingsApp() {
                     value={settings.hotkeys.toggleSession}
                     onChange={(e) =>
                       commitDebounced({ hotkeys: { ...settings.hotkeys, toggleSession: e.target.value } })
+                    }
+                  />
+                </label>
+                <label className="st-field">
+                  <span>Hide / Show Chatbar</span>
+                  <input
+                    type="text"
+                    className="mono"
+                    value={settings.hotkeys.toggleHud ?? 'CommandOrControl+Shift+H'}
+                    onChange={(e) =>
+                      commitDebounced({ hotkeys: { ...settings.hotkeys, toggleHud: e.target.value } })
                     }
                   />
                 </label>

@@ -543,18 +543,46 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
         } else if (/\b(grade|warm|golden|exposure|contrast|saturation)\b/i.test(clean)) {
           const pt = getElementCenterNorm('#stx-grade-panel');
           cursor = { visible: true, x: pt.x, y: pt.y, label: 'Adjust Grade', clicking: true, mode: 'act' };
+          state = 'acting';
+          statusLine = 'Adjusting Exposure, Contrast & Warmth…';
           firePreviewAction({ type: 'grade' });
           addLog('action', 'Adjust Exposure 112% · Contrast 116% · Warmth +18', 'ok');
           addLog('assistant', 'Applied a warm golden-hour color grade to Coastal Pavilion.');
           pushTl('act', 'Applied Golden Grade', 'ok', lastLatencyMs);
+          annotations = [
+            ...annotations.filter((a) => !a.isSpeech),
+            {
+              id: `speech_${Date.now()}`,
+              kind: 'note',
+              isSpeech: true,
+              x: 0.5,
+              y: 0.16,
+              text: 'Applied a warm golden-hour color grade to Coastal Pavilion.',
+              background: '#ffffff',
+              textColor: '#111827',
+              color: '#111827',
+              fontSize: 14.5,
+              fontFamily: 'sans',
+              fontWeight: 'medium',
+              maxWidth: 480,
+              padding: 11,
+              createdAt: Date.now(),
+              expiresAt: Date.now() + 4500,
+            },
+          ];
+          emit();
           schedule(() => {
             cursor = { ...cursor, clicking: false };
             emit();
             schedule(() => {
               cursor = { ...cursor, visible: false };
+              annotations = annotations.filter((a) => !a.isSpeech);
+              state = inputMode === 'voice' && !muted ? 'listening' : 'paused';
+              statusLine = 'Ready';
               emit();
-            }, 1800);
-          }, 420);
+            }, 2200);
+          }, 500);
+          return;
         } else {
           // Honest response instead of blindly clicking Export Final!
           addLog(
@@ -650,6 +678,8 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
     hideHud: async () => undefined,
     setHudExpanded: async () => undefined,
     setHudHeight: async () => undefined,
+    setHudInteractive: async () => undefined,
+    quitApp: async () => undefined,
     onSnapshot: (cb) => {
       snapListeners.add(cb);
       return () => snapListeners.delete(cb);

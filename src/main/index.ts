@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, screen, shell, Tray } from 'electron';
 import type {
   ActionSpeed,
   ConfirmDecision,
@@ -16,11 +16,13 @@ import { DoubleEscapeDetector, HotkeyManager } from './hotkeys';
 import { ActionExecutor } from './input/executor';
 import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
+import { createTrayIcon } from './tray-icon';
 import {
   createHudWindow,
   createOverlayWindow,
   createSettingsWindow,
   resizeHudHeight,
+  supportsPointerForwarding,
   syncOverlayBounds,
 } from './windows';
 
@@ -28,6 +30,7 @@ let hudWin: BrowserWindow | null = null;
 let overlayWin: BrowserWindow | null = null;
 let settingsWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let isQuitting = false;
 
 const hotkeys = new HotkeyManager();
 const doubleEsc = new DoubleEscapeDetector(1000);
@@ -48,17 +51,6 @@ function resetOverlayClickThrough(): void {
   if (alive(overlayWin)) {
     overlayWin.setIgnoreMouseEvents(true, { forward: true });
   }
-}
-
-function createTrayIcon(): Electron.NativeImage {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <circle cx="16" cy="16" r="13" fill="#141415" stroke="#f4f4f5" stroke-width="2.5"/>
-    <circle cx="16" cy="16" r="4.5" fill="#f4f4f5"/>
-  </svg>`;
-  const img = nativeImage.createFromDataURL(
-    `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
-  );
-  return img.resize({ width: 18, height: 18 });
 }
 
 const envProxy =
@@ -109,6 +101,17 @@ if (!singleLock) {
       onOverlayResetInteractive: resetOverlayClickThrough,
     });
 
+    const toggleHudVisibility = () => {
+      const hud = ensureHud();
+      if (hud.isVisible()) {
+        hud.hide();
+      } else {
+        hud.show();
+        hud.focus();
+      }
+      refreshTrayMenu();
+    };
+
     const registerHotkeys = () => {
       const s = store.getSettings();
       const { failed } = hotkeys.register(s.hotkeys, {
@@ -117,6 +120,7 @@ if (!singleLock) {
           if (!hud.isVisible()) {
             hud.show();
             hud.focus();
+            refreshTrayMenu();
             void loop.startSession();
           } else {
             const snap = loop.getSnapshot();
@@ -127,6 +131,7 @@ if (!singleLock) {
             }
           }
         },
+        onToggleHud: toggleHudVisibility,
         onSwitchInputMode: () => {
           const snap = loop.getSnapshot();
           void loop.setInputMode(snap.inputMode === 'voice' ? 'text' : 'voice');
@@ -151,19 +156,33 @@ if (!singleLock) {
       });
     };
 
+    const attachHudLifecycle = (win: BrowserWindow) => {
+      attachHudInput(win);
+      win.on('show', () => refreshTrayMenu());
+      win.on('hide', () => refreshTrayMenu());
+      win.on('closed', () => {
+        hudWin = null;
+        // Closing the main SpaceDive window (Alt+F4 / taskbar Close) quits cleanly
+        // so the invisible click-through overlay never lingers as a zombie process.
+        if (!isQuitting) {
+          isQuitting = true;
+          if (alive(overlayWin)) overlayWin.destroy();
+          if (alive(settingsWin)) settingsWin.destroy();
+          app.quit();
+        }
+      });
+    };
+
     const s = store.getSettings();
     overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture, s.preferredDisplayId);
     overlayWin.on('closed', () => { overlayWin = null; });
     hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture);
-    hudWin.on('closed', () => { hudWin = null; });
 
-    // Recreate the HUD if it was closed (Alt+F4 / OS close) so tray,
-    // hotkey and second-instance handlers never touch a destroyed window.
+    // Recreate the HUD if needed so tray/hotkey/second-instance never touch a destroyed window.
     const ensureHud = (): BrowserWindow => {
       if (!alive(hudWin)) {
         hudWin = createHudWindow(store.getSettings().privacy.excludeOverlayFromCapture);
-        hudWin.on('closed', () => { hudWin = null; });
-        attachHudInput(hudWin);
+        attachHudLifecycle(hudWin);
       }
       return hudWin;
     };
@@ -177,11 +196,9 @@ if (!singleLock) {
     screen.on('display-added', resyncOverlay);
     screen.on('display-removed', resyncOverlay);
 
-    // Ignore key auto-repeat so holding Escape never false-triggers Esc x2.
-    attachHudInput(hudWin);
-
     const openSettings = () => {
       if (alive(settingsWin)) {
+        settingsWin.show();
         settingsWin.focus();
         return;
       }
@@ -191,23 +208,46 @@ if (!singleLock) {
       });
     };
 
+    const refreshTrayMenu = () => {
+      if (!tray || tray.isDestroyed()) return;
+      const visible = alive(hudWin) && hudWin.isVisible();
+      const accel = store.getSettings().hotkeys.toggleHud || 'CommandOrControl+Shift+H';
+      const niceAccel = accel.replace('CommandOrControl', process.platform === 'darwin' ? '⌘' : 'Ctrl');
+      tray.setToolTip(`SpaceDive — ${visible ? 'Running' : 'Hidden'} (${niceAccel} to ${visible ? 'hide' : 'show'})`);
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          {
+            label: visible ? 'Hide Chatbar' : 'Show Chatbar',
+            sublabel: niceAccel,
+            click: toggleHudVisibility,
+          },
+          { label: 'Settings…', click: openSettings },
+          { type: 'separator' },
+          { label: 'Stop Active Task', click: () => loop.interrupt('Stopped from tray') },
+          { label: 'Clear Overlay', click: () => loop.clearAnnotations() },
+          { type: 'separator' },
+          {
+            label: 'Quit SpaceDive',
+            click: () => {
+              isQuitting = true;
+              app.quit();
+            },
+          },
+        ]),
+      );
+    };
+
     tray = new Tray(createTrayIcon());
-    tray.setToolTip('SpaceDive — Open Computer-Use Agent');
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: 'Show SpaceDive', click: () => { const hud = ensureHud(); hud.show(); hud.focus(); } },
-        { label: 'Clear Overlay', click: () => loop.clearAnnotations() },
-        { label: 'Stop Active Task', click: () => loop.interrupt('Stopped from tray') },
-        { type: 'separator' },
-        { label: 'Settings…', click: openSettings },
-        { type: 'separator' },
-        { label: 'Quit SpaceDive', click: () => app.quit() },
-      ]),
-    );
+    attachHudLifecycle(hudWin);
+    refreshTrayMenu();
     tray.on('click', () => {
+      toggleHudVisibility();
+    });
+    tray.on('double-click', () => {
       const hud = ensureHud();
-      if (hud.isVisible()) hud.focus();
-      else hud.show();
+      hud.show();
+      hud.focus();
+      refreshTrayMenu();
     });
 
     registerHotkeys();
@@ -223,11 +263,13 @@ if (!singleLock) {
       const next = store.updateSettings(patch);
       if (patch.hotkeys && (
         prev.hotkeys.toggleSession !== next.hotkeys.toggleSession ||
+        prev.hotkeys.toggleHud !== next.hotkeys.toggleHud ||
         prev.hotkeys.switchInputMode !== next.hotkeys.switchInputMode ||
         prev.hotkeys.toggleMute !== next.hotkeys.toggleMute ||
         prev.hotkeys.clearOverlay !== next.hotkeys.clearOverlay
       )) {
         registerHotkeys();
+        refreshTrayMenu();
       }
       if (patch.preferredDisplayId !== undefined && patch.preferredDisplayId !== prev.preferredDisplayId) {
         syncOverlayBounds(overlayWin, next.preferredDisplayId);
@@ -303,15 +345,38 @@ if (!singleLock) {
     });
 
     ipcMain.handle('sd:open-settings', openSettings);
-    ipcMain.handle('sd:hide-hud', () => { if (alive(hudWin)) hudWin.hide(); });
+    ipcMain.handle('sd:hide-hud', () => {
+      if (alive(hudWin)) hudWin.hide();
+      refreshTrayMenu();
+    });
     ipcMain.handle('sd:set-hud-expanded', (_e, expanded: boolean) => {
-      if (alive(hudWin)) resizeHudHeight(hudWin, expanded ? 480 : 74);
+      if (alive(hudWin)) {
+        resizeHudHeight(hudWin, expanded ? 480 : 68);
+        if (!expanded && supportsPointerForwarding()) {
+          hudWin.setIgnoreMouseEvents(false);
+        }
+      }
     });
     ipcMain.handle('sd:set-hud-height', (_e, heightPx: number) => {
       if (alive(hudWin)) resizeHudHeight(hudWin, heightPx);
     });
+    ipcMain.handle('sd:set-hud-interactive', (_e, interactive: boolean) => {
+      // Only enable click-through forwarding on win32/darwin where Electron forwards mousemove.
+      if (alive(hudWin) && supportsPointerForwarding()) {
+        hudWin.setIgnoreMouseEvents(!interactive, { forward: true });
+      }
+    });
+    ipcMain.handle('sd:quit-app', () => {
+      isQuitting = true;
+      app.quit();
+    });
+
+    app.on('before-quit', () => {
+      isQuitting = true;
+    });
 
     app.on('will-quit', () => {
+      isQuitting = true;
       hotkeys.unregisterAll();
       if (tray && !tray.isDestroyed()) tray.destroy();
       tray = null;
@@ -322,12 +387,11 @@ if (!singleLock) {
       const hud = ensureHud();
       hud.show();
       hud.focus();
+      refreshTrayMenu();
     });
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-      app.quit();
-    }
+    app.quit();
   });
 }

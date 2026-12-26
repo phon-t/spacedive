@@ -1,0 +1,233 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export interface FocusAppResult {
+  ok: boolean;
+  message: string;
+  matchedTitle?: string;
+}
+
+/** Common friendly names mapped to executable/process names across OSes. */
+const WIN_APP_ALIASES: Record<string, string[]> = {
+  chrome: ['chrome'],
+  'google chrome': ['chrome'],
+  edge: ['msedge'],
+  'microsoft edge': ['msedge'],
+  firefox: ['firefox'],
+  brave: ['brave'],
+  vscode: ['Code'],
+  'vs code': ['Code'],
+  code: ['Code'],
+  explorer: ['explorer'],
+  'file explorer': ['explorer'],
+  files: ['explorer'],
+  notepad: ['notepad'],
+  terminal: ['WindowsTerminal', 'wt', 'pwsh', 'cmd'],
+  powershell: ['pwsh', 'powershell'],
+  cmd: ['cmd'],
+  settings: ['SystemSettings'],
+  spotify: ['Spotify'],
+  discord: ['Discord'],
+  slack: ['Slack'],
+  telegram: ['Telegram'],
+  whatsapp: ['WhatsApp'],
+  calculator: ['CalculatorApp', 'calc'],
+  calc: ['CalculatorApp', 'calc'],
+  paint: ['mspaint'],
+};
+
+const WIN_LAUNCH_MAP: Record<string, string> = {
+  chrome: 'chrome.exe',
+  'google chrome': 'chrome.exe',
+  edge: 'msedge.exe',
+  'microsoft edge': 'msedge.exe',
+  firefox: 'firefox.exe',
+  brave: 'brave.exe',
+  vscode: 'code',
+  'vs code': 'code',
+  code: 'code',
+  explorer: 'explorer.exe',
+  'file explorer': 'explorer.exe',
+  files: 'explorer.exe',
+  notepad: 'notepad.exe',
+  terminal: 'wt.exe',
+  powershell: 'powershell.exe',
+  cmd: 'cmd.exe',
+  settings: 'ms-settings:',
+  calculator: 'calc.exe',
+  calc: 'calc.exe',
+  paint: 'mspaint.exe',
+};
+
+export function normalizeAppQuery(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').slice(0, 80);
+}
+
+/**
+ * Native cross-platform app switcher/launcher.
+ * Replaces slow multi-turn Alt+Tab / Start-Menu vision loops with a single fast OS call.
+ * All app names are passed via env variables / argv (never interpolated into shell code).
+ */
+export async function focusOrLaunchApp(
+  rawApp: string,
+  opts: { launchIfMissing?: boolean; dryRun?: boolean; signal?: AbortSignal } = {},
+): Promise<FocusAppResult> {
+  const query = normalizeAppQuery(rawApp);
+  if (!query) {
+    return { ok: false, message: 'App name cannot be empty.' };
+  }
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      message: `[Dry-run] Would focus "${query}"${opts.launchIfMissing ? ' (or launch if not running)' : ''}.`,
+      matchedTitle: query,
+    };
+  }
+
+  try {
+    if (process.platform === 'win32') {
+      return await focusAppWindows(query, Boolean(opts.launchIfMissing), opts.signal);
+    }
+    if (process.platform === 'darwin') {
+      return await focusAppMac(query, Boolean(opts.launchIfMissing), opts.signal);
+    }
+    return await focusAppLinux(query, Boolean(opts.launchIfMissing), opts.signal);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, message: `Could not switch to "${query}": ${msg}` };
+  }
+}
+
+async function focusAppWindows(
+  query: string,
+  launchIfMissing: boolean,
+  signal?: AbortSignal,
+): Promise<FocusAppResult> {
+  const lower = query.toLowerCase();
+  const candidates = Array.from(new Set([...(WIN_APP_ALIASES[lower] ?? []), query]));
+  const launchTarget = WIN_LAUNCH_MAP[lower] ?? query;
+
+  // Lightweight PowerShell script reading target strictly from environment variables (safe against injection).
+  const script = `
+$ErrorActionPreference = 'SilentlyContinue'
+$query = $env:SD_APP_QUERY
+$candidates = @($env:SD_APP_CANDIDATES -split '\\|') | Where-Object { $_ }
+$launch = $env:SD_APP_LAUNCH
+$shouldLaunch = $env:SD_APP_DO_LAUNCH -eq '1'
+
+$procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle }
+$match = $null
+foreach ($c in $candidates) {
+  $match = $procs | Where-Object { $_.ProcessName -ieq $c -or $_.ProcessName -like "*$c*" -or $_.MainWindowTitle -like "*$c*" } | Select-Object -First 1
+  if ($match) { break }
+}
+
+if ($match) {
+  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd); [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);' -Name 'SDWinFocus' -Namespace 'SD' -ErrorAction SilentlyContinue
+  $h = $match.MainWindowHandle
+  if ([SD.SDWinFocus]::IsIconic($h)) { [SD.SDWinFocus]::ShowWindowAsync($h, 9) | Out-Null }
+  # Brief Alt key tap satisfies Windows foreground-lock rule so SetForegroundWindow succeeds reliably.
+  [SD.SDWinFocus]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+  [SD.SDWinFocus]::SetForegroundWindow($h) | Out-Null
+  [SD.SDWinFocus]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  Write-Output "FOCUSED:$($match.MainWindowTitle)"
+  exit 0
+}
+
+if ($shouldLaunch) {
+  try {
+    Start-Process -FilePath $launch | Out-Null
+    Write-Output "LAUNCHED:$launch"
+    exit 0
+  } catch {
+    Write-Output "NOT_FOUND:$query"
+    exit 1
+  }
+}
+
+Write-Output "NOT_FOUND:$query"
+exit 1
+`;
+
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    {
+      timeout: 6000,
+      signal,
+      env: {
+        ...process.env,
+        SD_APP_QUERY: query,
+        SD_APP_CANDIDATES: candidates.join('|'),
+        SD_APP_LAUNCH: launchTarget,
+        SD_APP_DO_LAUNCH: launchIfMissing ? '1' : '0',
+      },
+    },
+  );
+
+  const out = stdout.trim();
+  if (out.startsWith('FOCUSED:')) {
+    const title = out.slice('FOCUSED:'.length).trim();
+    return { ok: true, message: `Switched to "${title || query}".`, matchedTitle: title || query };
+  }
+  if (out.startsWith('LAUNCHED:')) {
+    return { ok: true, message: `Launched "${query}".`, matchedTitle: query };
+  }
+  return { ok: false, message: `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.` };
+}
+
+async function focusAppMac(
+  query: string,
+  launchIfMissing: boolean,
+  signal?: AbortSignal,
+): Promise<FocusAppResult> {
+  const safeCheck = launchIfMissing
+    ? `on run argv\nset appName to item 1 of argv\ntell application appName to activate\nreturn "FOCUSED:" & appName\nend run`
+    : `on run argv\nset appName to item 1 of argv\ntell application "System Events"\nset matches to (every process whose visible is true and (name contains appName))\nif (count of matches) > 0 then\nset frontmost of item 1 of matches to true\nreturn "FOCUSED:" & (name of item 1 of matches)\nend if\nend tell\nreturn "NOT_FOUND:" & appName\nend run`;
+
+  const { stdout } = await execFileAsync('osascript', ['-e', safeCheck, query], { timeout: 4000, signal });
+  const out = stdout.trim();
+  if (out.startsWith('FOCUSED:')) {
+    const title = out.slice('FOCUSED:'.length).trim();
+    return { ok: true, message: `Switched to "${title || query}".`, matchedTitle: title || query };
+  }
+  return { ok: false, message: `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.` };
+}
+
+async function focusAppLinux(
+  query: string,
+  launchIfMissing: boolean,
+  signal?: AbortSignal,
+): Promise<FocusAppResult> {
+  try {
+    await execFileAsync('wmctrl', ['-a', query], { timeout: 3000, signal });
+    return { ok: true, message: `Switched to "${query}".`, matchedTitle: query };
+  } catch {
+    try {
+      const { stdout } = await execFileAsync('xdotool', ['search', '--onlyvisible', '--name', query], {
+        timeout: 3000,
+        signal,
+      });
+      const winId = stdout.trim().split('\n').filter(Boolean)[0];
+      if (winId) {
+        await execFileAsync('xdotool', ['windowactivate', '--sync', winId], { timeout: 3000, signal });
+        return { ok: true, message: `Switched to "${query}".`, matchedTitle: query };
+      }
+    } catch {
+      // Fall through to launch
+    }
+  }
+
+  if (launchIfMissing) {
+    try {
+      await execFileAsync('gtk-launch', [query.toLowerCase()], { timeout: 3000, signal });
+      return { ok: true, message: `Launched "${query}".`, matchedTitle: query };
+    } catch {
+      // ignore
+    }
+  }
+
+  return { ok: false, message: `Could not find open window matching "${query}".` };
+}

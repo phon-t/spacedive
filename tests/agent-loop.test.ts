@@ -83,9 +83,12 @@ describe('AgentLoop and emergency controls', () => {
 
     await h.loop.sendUserText('Open search');
     const snap = h.loop.getSnapshot();
+    const notes = snap.annotations.filter((a) => !a.isSpeech);
+    const speech = snap.annotations.find((a) => a.isSpeech);
     expect(h.executor.mockDriver.history).toHaveLength(1);
-    expect(snap.annotations).toHaveLength(1);
-    expect(snap.annotations[0].text).toBe('Searching…');
+    expect(notes).toHaveLength(1);
+    expect(notes[0].text).toBe('Searching…');
+    expect(speech?.background).toBe('#ffffff');
     expect(snap.stepCount).toBe(3);
   });
 
@@ -106,7 +109,8 @@ describe('AgentLoop and emergency controls', () => {
 
     await h.loop.sendUserText('Teach me layer masks');
     expect(h.executor.mockDriver.history).toHaveLength(0);
-    expect(h.loop.getSnapshot().annotations).toHaveLength(1);
+    expect(h.loop.getSnapshot().annotations.filter((a) => !a.isSpeech)).toHaveLength(1);
+    expect(h.loop.getSnapshot().annotations.some((a) => a.isSpeech && a.background === '#ffffff')).toBe(true);
   });
 
   it('pauses at the safety review gate and proceeds only when approved', async () => {

@@ -173,6 +173,19 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'focus_app',
+    description: 'Instantly switch focus to an open app window (or launch it if launchIfMissing=true). Always prefer this over Alt+Tab or Start Menu clicking.',
+    category: 'computer',
+    parameters: {
+      type: 'object',
+      properties: {
+        app: { type: 'string', description: 'App name or window title substring (e.g. "Chrome", "VS Code", "Notepad", "Explorer").' },
+        launchIfMissing: { type: 'boolean', description: 'Set true to launch the app if it is not already open.' },
+      },
+      required: ['app'],
+    },
+  },
+  {
     name: 'screenshot',
     description: 'Observe a fresh screenshot of the active display.',
     category: 'session',
@@ -208,6 +221,8 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         radius: { type: 'number', description: 'Radius in 0..500 units.' },
         label: { type: 'string' },
         color: { type: 'string' },
+        strokeWidth: { type: 'number' },
+        durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y'],
     },
@@ -224,6 +239,7 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         radius: { type: 'number', description: 'Aperture radius in 0..500 units.' },
         label: { type: 'string' },
         color: { type: 'string' },
+        durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y'],
     },
@@ -241,6 +257,8 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         endY: { type: 'number' },
         label: { type: 'string' },
         color: { type: 'string' },
+        strokeWidth: { type: 'number' },
+        durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y', 'endX', 'endY'],
     },
@@ -258,6 +276,8 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         endY: { type: 'number' },
         label: { type: 'string' },
         color: { type: 'string' },
+        strokeWidth: { type: 'number' },
+        durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y', 'endX', 'endY'],
     },
@@ -283,13 +303,15 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         },
         label: { type: 'string' },
         color: { type: 'string' },
+        strokeWidth: { type: 'number' },
+        durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['points'],
     },
   },
   {
     name: 'show_note',
-    description: 'Display a floating text note on top of the screen.',
+    description: 'Display crisp floating text directly on top of the screen with full font, size, width, color, and optional auto-erase controls.',
     category: 'overlay',
     parameters: {
       type: 'object',
@@ -297,15 +319,51 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         x: { type: 'number' },
         y: { type: 'number' },
         text: { type: 'string' },
-        background: { type: 'string', description: 'Optional hex background color.' },
-        textColor: { type: 'string', description: 'Optional hex text color.' },
+        background: { type: 'string', description: 'Hex background color (default crisp white #ffffff for standout legibility).' },
+        textColor: { type: 'string', description: 'Hex text color (default #111827).' },
+        fontSize: { type: 'number', description: 'Font size in px (10..72).' },
+        fontFamily: { type: 'string', description: 'Font style: "sans", "serif", "mono", or "handwriting".' },
+        fontWeight: { type: 'string', description: 'Weight: "normal", "medium", "semibold", or "bold".' },
+        maxWidth: { type: 'number', description: 'Max box width in px (140..840).' },
+        padding: { type: 'number', description: 'Inner padding in px (4..40).' },
+        opacity: { type: 'number', description: 'Opacity 0.2..1.' },
+        durationSec: { type: 'number', description: 'Optional auto-erase delay in seconds (0 = sticky).' },
       },
       required: ['x', 'y', 'text'],
     },
   },
   {
+    name: 'update_annotation',
+    description: 'Edit, expand, shrink, move, recolor, or change the font/size/weight of an existing on-screen note, speech text, or drawing.',
+    category: 'overlay',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Optional exact annotation ID.' },
+        target: { type: 'string', description: 'Which annotation to edit when id is omitted: "latest", "note", "speech", or "all".' },
+        text: { type: 'string' },
+        label: { type: 'string' },
+        scale: { type: 'number', description: 'Multiply current fontSize/maxWidth/radius (e.g. 1.4 to expand, 0.8 to shrink).' },
+        fontSize: { type: 'number', description: 'New font size in px (10..72).' },
+        fontFamily: { type: 'string', description: '"sans", "serif", "mono", or "handwriting".' },
+        fontWeight: { type: 'string', description: '"normal", "medium", "semibold", or "bold".' },
+        maxWidth: { type: 'number', description: 'New max width in px (140..840).' },
+        padding: { type: 'number', description: 'New padding in px (4..40).' },
+        radius: { type: 'number', description: 'New radius in 0..500 units for circle/spotlight.' },
+        strokeWidth: { type: 'number', description: 'New stroke thickness (1..12 px).' },
+        background: { type: 'string' },
+        textColor: { type: 'string' },
+        color: { type: 'string' },
+        opacity: { type: 'number' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        durationSec: { type: 'number', description: 'Optional new auto-erase timer in seconds (0 = sticky).' },
+      },
+    },
+  },
+  {
     name: 'set_note_style',
-    description: 'Customize default on-screen note background, text, or accent color.',
+    description: 'Change default and currently visible on-screen note style (background, text color, accent, font family, font size, font weight, stroke width).',
     category: 'overlay',
     parameters: {
       type: 'object',
@@ -313,6 +371,10 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         background: { type: 'string' },
         textColor: { type: 'string' },
         accentColor: { type: 'string' },
+        fontSize: { type: 'number', description: 'Default font size in px (10..48).' },
+        fontFamily: { type: 'string', description: '"sans", "serif", "mono", or "handwriting".' },
+        fontWeight: { type: 'string', description: '"normal", "medium", "semibold", or "bold".' },
+        strokeWidth: { type: 'number', description: 'Default drawing stroke thickness (1..12 px).' },
       },
     },
   },
@@ -457,12 +519,29 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
 export function parseOverlayAnnotation(
   call: ToolCall,
   id: string,
-  defaults: { accentColor: string; noteBackground: string; noteTextColor: string; strokeWidth: number },
+  defaults: {
+    accentColor: string;
+    noteBackground: string;
+    noteTextColor: string;
+    strokeWidth: number;
+    fontSize?: number;
+    fontFamily?: string;
+    fontWeight?: string;
+  },
 ): OverlayAnnotation | null {
   const a = call.args;
   const now = Date.now();
   const color = typeof a.color === 'string' ? a.color : defaults.accentColor;
   const label = typeof a.label === 'string' ? a.label : undefined;
+  const strokeWidth =
+    typeof a.strokeWidth === 'number' && Number.isFinite(a.strokeWidth)
+      ? Math.max(1, Math.min(12, a.strokeWidth))
+      : defaults.strokeWidth;
+  const durationMs =
+    typeof a.durationSec === 'number' && Number.isFinite(a.durationSec) && a.durationSec > 0
+      ? Math.min(120_000, Math.round(a.durationSec * 1000))
+      : undefined;
+  const expiresAt = durationMs ? now + durationMs : undefined;
 
   switch (call.name) {
     case 'show_pointer':
@@ -474,7 +553,7 @@ export function parseOverlayAnnotation(
         label,
         color,
         createdAt: now,
-        expiresAt: now + 12000,
+        expiresAt: expiresAt ?? now + 12000,
       };
     case 'draw_circle':
       return {
@@ -485,8 +564,9 @@ export function parseOverlayAnnotation(
         radius: Math.max(0.015, Math.min(0.45, finiteNum(a.radius, 42) / 1000)),
         label,
         color,
-        strokeWidth: defaults.strokeWidth,
+        strokeWidth,
         createdAt: now,
+        expiresAt,
       };
     case 'spotlight':
       return {
@@ -497,8 +577,9 @@ export function parseOverlayAnnotation(
         radius: Math.max(0.04, Math.min(0.35, finiteNum(a.radius, 70) / 1000)),
         label,
         color,
-        strokeWidth: defaults.strokeWidth,
+        strokeWidth,
         createdAt: now,
+        expiresAt,
       };
     case 'draw_rect':
       return {
@@ -510,8 +591,9 @@ export function parseOverlayAnnotation(
         y2: norm1000ToUnit(a.endY),
         label,
         color,
-        strokeWidth: defaults.strokeWidth,
+        strokeWidth,
         createdAt: now,
+        expiresAt,
       };
     case 'draw_arrow':
       return {
@@ -523,8 +605,9 @@ export function parseOverlayAnnotation(
         y2: norm1000ToUnit(a.endY),
         label,
         color,
-        strokeWidth: defaults.strokeWidth,
+        strokeWidth,
         createdAt: now,
+        expiresAt,
       };
     case 'draw_path': {
       const rawPts = Array.isArray(a.points) ? a.points : [];
@@ -540,8 +623,9 @@ export function parseOverlayAnnotation(
         points,
         label,
         color,
-        strokeWidth: defaults.strokeWidth,
+        strokeWidth,
         createdAt: now,
+        expiresAt,
       };
     }
     case 'show_note':
@@ -551,10 +635,42 @@ export function parseOverlayAnnotation(
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
         text: typeof a.text === 'string' ? a.text : '',
-        background: typeof a.background === 'string' ? a.background : defaults.noteBackground,
-        textColor: typeof a.textColor === 'string' ? a.textColor : defaults.noteTextColor,
+        background: typeof a.background === 'string' ? a.background : (defaults.noteBackground || '#ffffff'),
+        textColor: typeof a.textColor === 'string' ? a.textColor : (defaults.noteTextColor || '#111827'),
         color,
+        fontSize:
+          typeof a.fontSize === 'number' && Number.isFinite(a.fontSize)
+            ? Math.max(10, Math.min(72, a.fontSize))
+            : defaults.fontSize,
+        fontFamily: typeof a.fontFamily === 'string' ? a.fontFamily : defaults.fontFamily,
+        fontWeight:
+          a.fontWeight === 'normal' ||
+          a.fontWeight === 'medium' ||
+          a.fontWeight === 'semibold' ||
+          a.fontWeight === 'bold'
+            ? a.fontWeight
+            : typeof a.fontWeight === 'number' && Number.isFinite(a.fontWeight)
+              ? a.fontWeight
+              : (defaults.fontWeight === 'normal' ||
+                  defaults.fontWeight === 'medium' ||
+                  defaults.fontWeight === 'semibold' ||
+                  defaults.fontWeight === 'bold'
+                  ? defaults.fontWeight
+                  : undefined),
+        maxWidth:
+          typeof a.maxWidth === 'number' && Number.isFinite(a.maxWidth)
+            ? Math.max(140, Math.min(840, a.maxWidth))
+            : undefined,
+        padding:
+          typeof a.padding === 'number' && Number.isFinite(a.padding)
+            ? Math.max(4, Math.min(40, a.padding))
+            : undefined,
+        opacity:
+          typeof a.opacity === 'number' && Number.isFinite(a.opacity)
+            ? Math.max(0.2, Math.min(1, a.opacity))
+            : undefined,
         createdAt: now,
+        expiresAt,
       };
     default:
       return null;
@@ -590,6 +706,8 @@ export function summarizeToolCall(call: ToolCall): string {
       return `Shortcut ${Array.isArray(a.keys) ? a.keys.join('+') : ''}`;
     case 'wait':
       return `Wait ${finiteNum(a.durationMs, 0)}ms`;
+    case 'focus_app':
+      return `Switch to ${String(a.app ?? 'app')}`;
     case 'show_pointer':
       return `Point at${label || ' screen location'}`;
     case 'draw_circle':
@@ -604,6 +722,8 @@ export function summarizeToolCall(call: ToolCall): string {
       return `Draw stroke${label}`;
     case 'show_note':
       return `Note: ${String(a.text ?? '').slice(0, 48)}`;
+    case 'update_annotation':
+      return 'Update on-screen text/drawing';
     case 'clear_annotations':
       return 'Clear overlay';
     case 'set_note_style':

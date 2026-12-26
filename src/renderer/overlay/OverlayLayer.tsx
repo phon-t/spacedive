@@ -240,20 +240,53 @@ export function OverlayLayer({
         }
 
         if (ann.kind === 'note') {
-          // Flip note anchor left/up when placed near right or bottom viewport edge so it never clips.
-          const tx = ann.x > 0.72 ? '-100%' : '0%';
-          const ty = ann.y > 0.78 ? '-100%' : '0%';
+          const isSpeech = Boolean(ann.isSpeech);
+          // Speech banners center horizontally near upper viewport; regular notes flip away from right/bottom edges.
+          const tx = isSpeech ? '-50%' : ann.x > 0.72 ? '-100%' : '0%';
+          const ty = isSpeech ? '0%' : ann.y > 0.78 ? '-100%' : '0%';
+          const fontMap: Record<string, string> = {
+            sans: "var(--font-sans, -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif)",
+            serif: "Georgia, 'Times New Roman', ui-serif, serif",
+            mono: "var(--font-mono, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace)",
+            handwriting: "'Caveat', 'Segoe Print', 'Bradley Hand', 'Comic Sans MS', cursive",
+          };
+          const weightMap: Record<string, number> = {
+            normal: 400,
+            medium: 500,
+            semibold: 600,
+            bold: 700,
+          };
+          const fontFamily =
+            typeof ann.fontFamily === 'string' && ann.fontFamily in fontMap
+              ? fontMap[ann.fontFamily]
+              : typeof ann.fontFamily === 'string' && ann.fontFamily.trim()
+                ? ann.fontFamily
+                : undefined;
+          const fontWeight =
+            typeof ann.fontWeight === 'number'
+              ? ann.fontWeight
+              : typeof ann.fontWeight === 'string'
+                ? (weightMap[ann.fontWeight] ?? 500)
+                : undefined;
+
           return (
             <div
               key={ann.id}
-              className="sd-note sd-ann-enter"
+              className={`sd-note sd-ann-enter ${isSpeech ? 'sd-speech-note' : ''}`}
+              role={isSpeech ? 'status' : undefined}
               style={{
                 left,
                 top,
                 transform: `translate(${tx}, ${ty})`,
-                background: ann.background || '#fcfcfb',
-                color: ann.textColor || '#18181b',
-                borderColor: 'rgba(0, 0, 0, 0.1)',
+                background: isSpeech ? (ann.background || '#ffffff') : (ann.background || '#ffffff'),
+                color: isSpeech ? (ann.textColor || '#111827') : (ann.textColor || '#111827'),
+                borderColor: isSpeech ? 'rgba(0, 0, 0, 0.14)' : 'rgba(0, 0, 0, 0.12)',
+                fontSize: ann.fontSize ? `${ann.fontSize}px` : undefined,
+                fontFamily,
+                fontWeight,
+                maxWidth: ann.maxWidth ? `${ann.maxWidth}px` : undefined,
+                padding: ann.padding ? `${ann.padding}px ${Math.round(ann.padding * 1.3)}px` : undefined,
+                opacity: ann.opacity,
               }}
               onMouseEnter={() => handleEnter(ann.id)}
               onMouseLeave={() => handleLeave(ann.id)}

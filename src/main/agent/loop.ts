@@ -32,6 +32,7 @@ import type {
   ToolResult,
   TranscriptEntry,
 } from '../../shared/types';
+import { focusOrLaunchApp } from '../input/app-switcher';
 import type { ActionExecutor } from '../input/executor';
 import { sleepAbortable } from '../input/types';
 import {
@@ -109,6 +110,7 @@ export class AgentLoop {
   private frameTimer?: ReturnType<typeof setInterval>;
   private elapsedTimer?: ReturnType<typeof setInterval>;
   private persistTimer?: ReturnType<typeof setTimeout>;
+  private expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private activeRun = false;
   private queuedSteering?: { text: string; source: 'text' | 'voice' };
 
@@ -408,6 +410,7 @@ export class AgentLoop {
         onTranscriptAssistant: (text, isFinal) => {
           if (isFinal) {
             this.addTranscript('assistant', text, { source: 'voice' });
+            this.showSpeechOnScreen(text);
           } else {
             this.statusLine = text.slice(0, 90);
           }
@@ -891,6 +894,7 @@ export class AgentLoop {
 
           if (resp.text) {
             this.addTranscript('assistant', resp.text, { source: promptSource });
+            this.showSpeechOnScreen(resp.text);
             const shouldSpeak =
               (currentSettings.replyMode ?? (currentSettings.autoSpeakReplies ? 'voice' : 'text')) === 'voice';
             if (shouldSpeak && !this.muted) {
@@ -1083,19 +1087,63 @@ export class AgentLoop {
     }
 
     if (call.name === 'set_note_style') {
+      const a = call.args;
       const patchStyle = {
         ...settings.overlayStyle,
-        ...(typeof call.args.background === 'string' ? { noteBackground: call.args.background } : {}),
-        ...(typeof call.args.textColor === 'string' ? { noteTextColor: call.args.textColor } : {}),
-        ...(typeof call.args.accentColor === 'string' ? { accentColor: call.args.accentColor } : {}),
+        ...(typeof a.background === 'string' ? { noteBackground: a.background } : {}),
+        ...(typeof a.textColor === 'string' ? { noteTextColor: a.textColor } : {}),
+        ...(typeof a.accentColor === 'string' ? { accentColor: a.accentColor } : {}),
+        ...(typeof a.fontSize === 'number' && Number.isFinite(a.fontSize)
+          ? { fontSize: Math.max(10, Math.min(48, a.fontSize)) }
+          : {}),
+        ...(typeof a.fontFamily === 'string'
+          ? { fontFamily: a.fontFamily as typeof settings.overlayStyle.fontFamily }
+          : {}),
+        ...(typeof a.fontWeight === 'string'
+          ? { fontWeight: a.fontWeight as typeof settings.overlayStyle.fontWeight }
+          : {}),
+        ...(typeof a.strokeWidth === 'number' && Number.isFinite(a.strokeWidth)
+          ? { strokeWidth: Math.max(1, Math.min(12, a.strokeWidth)) }
+          : {}),
       };
       this.deps.updateSettings({ overlayStyle: patchStyle });
-      this.addTranscript('action', `Updated note colors (${patchStyle.noteBackground})`, {
+      // Also update live non-speech annotations immediately so font/size/color changes take effect on screen!
+      this.annotations = this.annotations.map((ann) =>
+        ann.kind === 'note' && !ann.isSpeech
+          ? {
+              ...ann,
+              background: patchStyle.noteBackground,
+              textColor: patchStyle.noteTextColor,
+              color: patchStyle.accentColor,
+              fontSize: patchStyle.fontSize,
+              fontFamily: patchStyle.fontFamily,
+              fontWeight: patchStyle.fontWeight,
+            }
+          : ann.kind !== 'note'
+            ? { ...ann, color: patchStyle.accentColor, strokeWidth: patchStyle.strokeWidth }
+            : ann,
+      );
+      this.addTranscript('action', `Updated overlay style (${patchStyle.fontFamily ?? 'sans'} ${patchStyle.fontSize}px)`, {
         source: 'tool',
         status: 'ok',
       });
       this.emit();
       return { toolCallId: call.id, name: call.name, ok: true, output: 'Updated overlay note style.' };
+    }
+
+    if (call.name === 'update_annotation') {
+      const count = this.applyAnnotationUpdate(call.args);
+      this.addTranscript('action', count > 0 ? `Updated ${count} on-screen item${count === 1 ? '' : 's'}` : 'No matching on-screen item found', {
+        source: 'tool',
+        status: count > 0 ? 'ok' : 'error',
+      });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: count > 0,
+        output: count > 0 ? `Updated ${count} annotation(s).` : 'No matching annotation found on screen.',
+      };
     }
 
     const ann = parseOverlayAnnotation(
@@ -1105,10 +1153,41 @@ export class AgentLoop {
     );
     if (ann) {
       this.annotations.push(ann);
-      if (this.annotations.length > 24) this.annotations.shift();
+      if (this.annotations.length > 24) {
+        const dropped = this.annotations.shift();
+        if (dropped) this.clearExpiryTimer(dropped.id);
+      }
+      if (ann.expiresAt) this.scheduleExpiry(ann.id, ann.expiresAt - Date.now());
       this.addTranscript('action', summary, { source: 'tool', status: 'ok' });
       this.emit();
       return { toolCallId: call.id, name: call.name, ok: true, output: `Overlay updated: ${summary}` };
+    }
+
+    if (call.name === 'focus_app') {
+      if (settings.mode === 'teach') {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'Blocked: Teach mode does not switch or launch apps.',
+        };
+      }
+      this.state = 'acting';
+      this.statusLine = summary;
+      this.emit();
+      const res = await focusOrLaunchApp(String(call.args.app ?? ''), {
+        launchIfMissing: Boolean(call.args.launchIfMissing),
+        dryRun: settings.dryRun,
+        signal,
+      });
+      this.addTranscript('action', res.message, { source: 'tool', status: res.ok ? 'ok' : 'error' });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: res.ok,
+        output: res.message,
+      };
     }
 
     if (call.name === 'screenshot') {
@@ -1126,6 +1205,7 @@ export class AgentLoop {
     if (call.name === 'finish') {
       const sum = String(call.args.summary ?? 'Done.');
       this.addTranscript('action', `Finished: ${sum}`, { source: 'tool', status: 'ok' });
+      this.showSpeechOnScreen(sum);
       return { toolCallId: call.id, name: call.name, ok: true, output: sum };
     }
 
@@ -1326,7 +1406,167 @@ export class AgentLoop {
     this.emit();
   }
 
+  private clearExpiryTimer(id: string): void {
+    const t = this.expiryTimers.get(id);
+    if (t) {
+      clearTimeout(t);
+      this.expiryTimers.delete(id);
+    }
+  }
+
+  private scheduleExpiry(id: string, delayMs: number): void {
+    this.clearExpiryTimer(id);
+    const ms = Math.max(500, Math.min(120_000, Math.round(delayMs)));
+    const timer = setTimeout(() => {
+      this.expiryTimers.delete(id);
+      const before = this.annotations.length;
+      this.annotations = this.annotations.filter((a) => a.id !== id);
+      if (this.annotations.length !== before) {
+        if (this.annotations.length === 0) this.deps.onOverlayResetInteractive?.();
+        this.emit();
+      }
+    }, ms);
+    timer.unref?.();
+    this.expiryTimers.set(id, timer);
+  }
+
+  showSpeechOnScreen(rawText: string): void {
+    const text = rawText.trim();
+    if (!text) return;
+    // Remove previous ephemeral speech bubble so replies never stack up on screen.
+    for (const old of this.annotations) {
+      if (old.isSpeech) this.clearExpiryTimer(old.id);
+    }
+    this.annotations = this.annotations.filter((a) => !a.isSpeech);
+
+    const id = `speech_${Date.now()}`;
+    const displayMs = Math.max(4500, Math.min(12_000, Math.round(text.length * 65)));
+    const now = Date.now();
+    this.annotations.push({
+      id,
+      kind: 'note',
+      isSpeech: true,
+      x: 0.5,
+      y: 0.14,
+      text,
+      background: '#ffffff',
+      textColor: '#111827',
+      color: '#111827',
+      fontSize: 15,
+      fontFamily: 'sans',
+      fontWeight: 'medium',
+      maxWidth: 520,
+      padding: 12,
+      createdAt: now,
+      expiresAt: now + displayMs,
+    });
+    this.scheduleExpiry(id, displayMs);
+    this.emit();
+  }
+
+  private applyAnnotationUpdate(a: Record<string, unknown>): number {
+    const id = typeof a.id === 'string' && a.id.trim() ? a.id.trim() : undefined;
+    const target = typeof a.target === 'string' ? a.target.toLowerCase() : 'latest';
+    const matches = new Set<string>();
+
+    if (id) {
+      for (const ann of this.annotations) {
+        if (ann.id === id) matches.add(ann.id);
+      }
+    } else if (target === 'all') {
+      for (const ann of this.annotations) matches.add(ann.id);
+    } else if (target === 'speech') {
+      const hit = [...this.annotations].reverse().find((x) => x.isSpeech);
+      if (hit) matches.add(hit.id);
+    } else if (target === 'note') {
+      const hit = [...this.annotations].reverse().find((x) => x.kind === 'note' && !x.isSpeech)
+        ?? [...this.annotations].reverse().find((x) => x.kind === 'note');
+      if (hit) matches.add(hit.id);
+    } else {
+      const latest = this.annotations[this.annotations.length - 1];
+      if (latest) matches.add(latest.id);
+    }
+
+    if (matches.size === 0) return 0;
+
+    const scale =
+      typeof a.scale === 'number' && Number.isFinite(a.scale) && a.scale > 0
+        ? Math.max(0.4, Math.min(3.0, a.scale))
+        : undefined;
+    const now = Date.now();
+
+    this.annotations = this.annotations.map((ann) => {
+      if (!matches.has(ann.id)) return ann;
+      const next = { ...ann };
+      if (typeof a.text === 'string') next.text = a.text;
+      if (typeof a.label === 'string') next.label = a.label;
+      if (typeof a.background === 'string') next.background = a.background;
+      if (typeof a.textColor === 'string') next.textColor = a.textColor;
+      if (typeof a.color === 'string') next.color = a.color;
+      if (typeof a.fontFamily === 'string') next.fontFamily = a.fontFamily;
+      if (
+        a.fontWeight === 'normal' ||
+        a.fontWeight === 'medium' ||
+        a.fontWeight === 'semibold' ||
+        a.fontWeight === 'bold'
+      ) {
+        next.fontWeight = a.fontWeight;
+      } else if (typeof a.fontWeight === 'number' && Number.isFinite(a.fontWeight)) {
+        next.fontWeight = a.fontWeight;
+      }
+      if (typeof a.opacity === 'number' && Number.isFinite(a.opacity)) {
+        next.opacity = Math.max(0.2, Math.min(1, a.opacity));
+      }
+      if (typeof a.strokeWidth === 'number' && Number.isFinite(a.strokeWidth)) {
+        next.strokeWidth = Math.max(1, Math.min(12, a.strokeWidth));
+      }
+      if (typeof a.padding === 'number' && Number.isFinite(a.padding)) {
+        next.padding = Math.max(4, Math.min(40, a.padding));
+      }
+      if (typeof a.x === 'number' && Number.isFinite(a.x)) {
+        next.x = Math.max(0, Math.min(1, a.x / 1000));
+      }
+      if (typeof a.y === 'number' && Number.isFinite(a.y)) {
+        next.y = Math.max(0, Math.min(1, a.y / 1000));
+      }
+
+      if (typeof a.fontSize === 'number' && Number.isFinite(a.fontSize)) {
+        next.fontSize = Math.max(10, Math.min(72, a.fontSize));
+      } else if (scale && next.kind === 'note') {
+        next.fontSize = Math.max(10, Math.min(72, Math.round((next.fontSize ?? 13) * scale)));
+      }
+
+      if (typeof a.maxWidth === 'number' && Number.isFinite(a.maxWidth)) {
+        next.maxWidth = Math.max(140, Math.min(840, a.maxWidth));
+      } else if (scale && next.kind === 'note') {
+        next.maxWidth = Math.max(140, Math.min(840, Math.round((next.maxWidth ?? 280) * scale)));
+      }
+
+      if (typeof a.radius === 'number' && Number.isFinite(a.radius)) {
+        next.radius = Math.max(0.015, Math.min(0.45, a.radius / 1000));
+      } else if (scale && (next.kind === 'circle' || next.kind === 'spotlight')) {
+        next.radius = Math.max(0.015, Math.min(0.45, (next.radius ?? 0.06) * scale));
+      }
+
+      if (typeof a.durationSec === 'number' && Number.isFinite(a.durationSec)) {
+        if (a.durationSec <= 0) {
+          next.expiresAt = undefined;
+          this.clearExpiryTimer(next.id);
+        } else {
+          const ms = Math.min(120_000, Math.round(a.durationSec * 1000));
+          next.expiresAt = now + ms;
+          this.scheduleExpiry(next.id, ms);
+        }
+      }
+
+      return next;
+    });
+
+    return matches.size;
+  }
+
   dismissAnnotation(id: string): void {
+    this.clearExpiryTimer(id);
     this.annotations = this.annotations.filter((a) => a.id !== id);
     if (this.annotations.length === 0) {
       this.deps.onOverlayResetInteractive?.();
@@ -1335,6 +1575,9 @@ export class AgentLoop {
   }
 
   clearAnnotations(): void {
+    for (const id of Array.from(this.expiryTimers.keys())) {
+      this.clearExpiryTimer(id);
+    }
     this.annotations = [];
     this.deps.onOverlayResetInteractive?.();
     this.emit();
