@@ -48,6 +48,7 @@ import {
 } from '../providers/registry';
 import type { RealtimeSession } from '../providers/realtime';
 import { FrameDiffDetector } from './frame-diff';
+import { normalizeZoomRegion, type ZoomRegion1000 } from './grounding';
 import { buildSystemPrompt } from './prompt';
 
 export interface AgentLoopDeps {
@@ -58,7 +59,15 @@ export interface AgentLoopDeps {
   loadSession?: () => PersistedSession | null;
   saveSession?: (session: PersistedSession) => void;
   clearSession?: () => void;
-  captureFrame: (displayId: string | undefined, modelSpeed: ModelSpeed) => Promise<CaptureFrame>;
+  captureFrame: (
+    displayId: string | undefined,
+    modelSpeed: ModelSpeed,
+    markPoint?: { x: number; y: number },
+  ) => Promise<CaptureFrame>;
+  captureRegion?: (
+    displayId: string | undefined,
+    region: ZoomRegion1000,
+  ) => Promise<CaptureFrame>;
   resolveDisplay: (displayId?: string) => DisplayInfo;
   executor: ActionExecutor;
   onSnapshot: (snapshot: SessionSnapshot) => void;
@@ -1202,6 +1211,29 @@ export class AgentLoop {
       };
     }
 
+    if (call.name === 'zoom_region') {
+      const region = normalizeZoomRegion(call.args);
+      if (!this.deps.captureRegion) {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'Region zoom is unavailable on this capture backend.',
+        };
+      }
+      const zoomed = await this.deps.captureRegion(settings.preferredDisplayId, region);
+      this.addTranscript('action', summary, { source: 'tool', status: 'ok' });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: `Zoomed region (${zoomed.width}x${zoomed.height}) covering FULL-SCREEN x=[${region.x1}..${region.x2}], y=[${region.y1}..${region.y2}]. The overlaid dashed grid lines and white badges show exact FULL-SCREEN 0..1000 coordinates—read directly from them and pass those full-screen (x, y) coordinates to click.`,
+        imageBase64: zoomed.base64,
+        imageMime: zoomed.mimeType,
+      };
+    }
+
     if (call.name === 'finish') {
       const sum = String(call.args.summary ?? 'Done.');
       this.addTranscript('action', `Finished: ${sum}`, { source: 'tool', status: 'ok' });
@@ -1242,18 +1274,34 @@ export class AgentLoop {
         status: 'ok',
       });
 
+      const isClickLike =
+        (computerAction.type === 'click' ||
+          computerAction.type === 'double_click' ||
+          computerAction.type === 'right_click' ||
+          computerAction.type === 'middle_click') &&
+        computerAction.x !== undefined &&
+        computerAction.y !== undefined;
+      const markPoint = isClickLike
+        ? { x: computerAction.x!, y: computerAction.y! }
+        : undefined;
+
       let frame: CaptureFrame | undefined;
       try {
-        frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+        frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
       } catch {
         // Optional post-action frame
       }
+
+      const verifyNote =
+        markPoint && frame
+          ? ` Verify the magenta crosshair at (${Math.round(markPoint.x * 1000)}, ${Math.round(markPoint.y * 1000)}) hit the intended element; if off-target, adjust directly from the marker.`
+          : '';
 
       return {
         toolCallId: call.id,
         name: call.name,
         ok: true,
-        output: `Executed: ${summary} via ${outcome.driverUsed}`,
+        output: `Executed: ${summary} via ${outcome.driverUsed}.${verifyNote}`,
         imageBase64: frame?.base64,
         imageMime: frame?.mimeType,
       };

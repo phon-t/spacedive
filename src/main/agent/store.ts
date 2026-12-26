@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DEFAULT_PROVIDERS, DEFAULT_SETTINGS } from '../../shared/defaults';
 import type {
@@ -46,10 +46,14 @@ export class SpaceDiveStore {
     this.load();
   }
 
-  private mergeProviders(saved?: ProviderProfile[]): ProviderProfile[] {
+  private mergeProviders(saved?: ProviderProfile[], removedIds?: string[]): ProviderProfile[] {
     if (!Array.isArray(saved) || saved.length === 0) {
       return structuredClone(DEFAULT_PROVIDERS);
     }
+
+    const removedSet = new Set(
+      Array.isArray(removedIds) ? removedIds.filter((id): id is string => typeof id === 'string') : [],
+    );
 
     const byId = new Map<string, ProviderProfile>();
     for (const def of DEFAULT_PROVIDERS) {
@@ -87,11 +91,13 @@ export class SpaceDiveStore {
       }
     }
 
-    // Append any newly added default presets that weren't present in older configs.
+    // Append genuinely new default presets, skipping any the user deliberately deleted.
     for (const remainingDef of byId.values()) {
-      merged.push(remainingDef);
+      if (!removedSet.has(remainingDef.id)) {
+        merged.push(remainingDef);
+      }
     }
-    return merged;
+    return merged.length > 0 ? merged : structuredClone(DEFAULT_PROVIDERS);
   }
 
   private load(): void {
@@ -99,7 +105,14 @@ export class SpaceDiveStore {
       if (!existsSync(this.filePath)) return;
       const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedShape>;
       if (raw.settings) {
-        const providers = this.mergeProviders(raw.settings.providers);
+        const removedProviderIds = Array.isArray(raw.settings.removedProviderIds)
+          ? Array.from(
+              new Set(
+                raw.settings.removedProviderIds.filter((id): id is string => typeof id === 'string'),
+              ),
+            )
+          : [];
+        const providers = this.mergeProviders(raw.settings.providers, removedProviderIds);
         const activeProviderId =
           providers.some((p) => p.id === raw.settings?.activeProviderId)
             ? raw.settings!.activeProviderId!
@@ -115,6 +128,7 @@ export class SpaceDiveStore {
           ...structuredClone(DEFAULT_SETTINGS),
           ...raw.settings,
           providers,
+          removedProviderIds,
           activeProviderId,
           fallbackProviderId,
           overlayStyle: { ...DEFAULT_SETTINGS.overlayStyle, ...(raw.settings.overlayStyle ?? {}) },
@@ -176,6 +190,7 @@ export class SpaceDiveStore {
   }
 
   private save(): void {
+    const tmp = `${this.filePath}.tmp`;
     try {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const sanitizedProviders = this.settings.providers.map((p) => ({
@@ -191,11 +206,16 @@ export class SpaceDiveStore {
         },
         memory: this.memory,
       };
-      const tmp = `${this.filePath}.tmp`;
       writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
       renameSync(tmp, this.filePath);
-    } catch {
-      // Ignore write errors in read-only environments
+    } catch (err) {
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp);
+      } catch {
+        // Ignore temp cleanup failures
+      }
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to save settings to ${this.filePath}: ${detail}`);
     }
   }
 
@@ -204,15 +224,34 @@ export class SpaceDiveStore {
   }
 
   updateSettings(patch: Partial<SpaceDiveSettings>): SpaceDiveSettings {
+    const prevSettings = this.settings;
     // Only persist session-scoped flags in memory; strip env-injected keys before saving.
-    const incomingProviders =
-      Array.isArray(patch.providers) && patch.providers.length > 0
-        ? patch.providers.map((p) => ({
-            ...p,
-            apiKey: p.apiKeyFromEnv ? '' : (p.apiKey ?? ''),
-            apiKeyFromEnv: undefined,
-          }))
-        : this.settings.providers;
+    const hasProvidersPatch = Array.isArray(patch.providers) && patch.providers.length > 0;
+    const incomingProviders = hasProvidersPatch
+      ? patch.providers!.map((p) => ({
+          ...p,
+          apiKey: p.apiKeyFromEnv ? '' : (p.apiKey ?? ''),
+          apiKeyFromEnv: undefined,
+        }))
+      : this.settings.providers;
+
+    // Track deliberate provider deletions so deleted built-in presets stay gone after restart.
+    const removedSet = new Set<string>([
+      ...(Array.isArray(this.settings.removedProviderIds) ? this.settings.removedProviderIds : []),
+      ...(Array.isArray(patch.removedProviderIds) ? patch.removedProviderIds : []),
+    ]);
+    if (hasProvidersPatch) {
+      const nextIds = new Set(incomingProviders.map((p) => p.id));
+      for (const prev of this.settings.providers) {
+        if (!nextIds.has(prev.id)) {
+          removedSet.add(prev.id);
+        }
+      }
+      for (const id of nextIds) {
+        removedSet.delete(id);
+      }
+    }
+    const removedProviderIds = Array.from(removedSet);
 
     const activeProviderId = incomingProviders.some(
       (p) => p.id === (patch.activeProviderId ?? this.settings.activeProviderId),
@@ -233,6 +272,7 @@ export class SpaceDiveStore {
       ...this.settings,
       ...patch,
       providers: incomingProviders,
+      removedProviderIds,
       activeProviderId,
       fallbackProviderId,
       overlayStyle: patch.overlayStyle
@@ -252,7 +292,13 @@ export class SpaceDiveStore {
         ? { ...DEFAULT_SETTINGS.mascot!, ...this.settings.mascot, ...patch.mascot }
         : this.settings.mascot,
     };
-    this.save();
+    try {
+      this.save();
+    } catch (err) {
+      // Roll back in-memory state so callers never observe unpersisted values as saved.
+      this.settings = prevSettings;
+      throw err;
+    }
     return this.getSettings();
   }
 
@@ -263,24 +309,45 @@ export class SpaceDiveStore {
   addMemory(text: string): MemoryItem[] {
     const clean = text.trim();
     if (!clean) return this.getMemory();
-    this.memory.push({
-      id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      text: clean,
-      createdAt: Date.now(),
-    });
-    this.save();
+    const prev = this.memory;
+    this.memory = [
+      ...this.memory,
+      {
+        id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        text: clean,
+        createdAt: Date.now(),
+      },
+    ];
+    try {
+      this.save();
+    } catch (err) {
+      this.memory = prev;
+      throw err;
+    }
     return this.getMemory();
   }
 
   deleteMemory(id: string): MemoryItem[] {
+    const prev = this.memory;
     this.memory = this.memory.filter((m) => m.id !== id);
-    this.save();
+    try {
+      this.save();
+    } catch (err) {
+      this.memory = prev;
+      throw err;
+    }
     return this.getMemory();
   }
 
   resetMemory(): MemoryItem[] {
+    const prev = this.memory;
     this.memory = [];
-    this.save();
+    try {
+      this.save();
+    } catch (err) {
+      this.memory = prev;
+      throw err;
+    }
     return [];
   }
 

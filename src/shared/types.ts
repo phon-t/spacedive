@@ -205,6 +205,8 @@ export interface SpaceDiveSettings {
   mascot?: MascotConfig;
   /** Saved screen coordinates for the draggable floating HUD window. */
   hudPosition?: HudPosition;
+  /** IDs of default/built-in provider presets intentionally deleted by the user (skipped on restart). */
+  removedProviderIds?: string[];
 }
 
 export type RiskCategory =
@@ -395,6 +397,8 @@ export interface DisplayInfo {
   scaleFactor: number;
   isPrimary: boolean;
   bounds: { x: number; y: number; width: number; height: number };
+  /** Exact physical pixel bounds (used by DPI-aware native input drivers on Windows). */
+  physicalBounds?: { x: number; y: number; width: number; height: number };
 }
 
 export interface PermissionStatus {

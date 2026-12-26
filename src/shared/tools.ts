@@ -195,6 +195,23 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'zoom_region',
+    description:
+      'Zoom into a rectangular region (normalized 0..1000 coords) with a labeled full-screen coordinate grid overlaid. Use BEFORE clicking tiny icons, checkboxes, dense toolbars, window buttons, or ambiguous menu items so you can read the exact full-screen (x, y) pixel center.',
+    category: 'session',
+    parameters: {
+      type: 'object',
+      properties: {
+        x1: { type: 'number', description: 'Left edge 0..1000.' },
+        y1: { type: 'number', description: 'Top edge 0..1000.' },
+        x2: { type: 'number', description: 'Right edge 0..1000.' },
+        y2: { type: 'number', description: 'Bottom edge 0..1000.' },
+        label: { type: 'string', description: 'What region you are inspecting.' },
+      },
+      required: ['x1', 'y1', 'x2', 'y2'],
+    },
+  },
+  {
     name: 'show_pointer',
     description: 'Place a temporary visual pointer indicator on the screen overlay.',
     category: 'overlay',
@@ -730,6 +747,8 @@ export function summarizeToolCall(call: ToolCall): string {
       return 'Update note style';
     case 'screenshot':
       return 'Inspect screen';
+    case 'zoom_region':
+      return `Zoom region${label} (${Math.round(clampCoord1000(a.x1))},${Math.round(clampCoord1000(a.y1))} → ${Math.round(clampCoord1000(a.x2))},${Math.round(clampCoord1000(a.y2))})`;
     case 'finish':
       return `Done: ${String(a.summary ?? '').slice(0, 80)}`;
     default:

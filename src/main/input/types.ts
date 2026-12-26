@@ -27,6 +27,28 @@ export function normToDisplayPx(xNorm: number, yNorm: number, display: DisplayIn
   return { x, y };
 }
 
+/**
+ * Maps normalized [0..1] display coordinates into exact PHYSICAL screen pixels
+ * (required on Windows when SetProcessDPIAware() is active on 125%/150%/200% displays).
+ */
+export function normToPhysicalPx(xNorm: number, yNorm: number, display: DisplayInfo): { x: number; y: number } {
+  const safeX = Number.isFinite(xNorm) ? Math.max(0, Math.min(1, xNorm)) : 0.5;
+  const safeY = Number.isFinite(yNorm) ? Math.max(0, Math.min(1, yNorm)) : 0.5;
+  const scale = Number.isFinite(display.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1;
+  const phys = display.physicalBounds ?? {
+    x: Math.round(display.bounds.x * scale),
+    y: Math.round(display.bounds.y * scale),
+    width: Math.round(display.bounds.width * scale),
+    height: Math.round(display.bounds.height * scale),
+  };
+  const maxW = Math.max(1, phys.width - 1);
+  const maxH = Math.max(1, phys.height - 1);
+  return {
+    x: Math.round(phys.x + safeX * maxW),
+    y: Math.round(phys.y + safeY * maxH),
+  };
+}
+
 export function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   if (signal.aborted) return Promise.reject(new Error('Aborted'));

@@ -1,5 +1,5 @@
-import { app, BrowserWindow, ipcMain, Menu, screen, shell, Tray } from 'electron';
 import { join } from 'node:path';
+import { app, BrowserWindow, ipcMain, Menu, screen, shell, Tray } from 'electron';
 import type {
   ActionSpeed,
   ConfirmDecision,
@@ -12,13 +12,14 @@ import type {
 } from '../shared/types';
 import { AgentLoop } from './agent/loop';
 import { SpaceDiveStore } from './agent/store';
-import { captureScreenFrame, listDisplays, resolveDisplay } from './capture';
+import { captureScreenFrame, captureZoomRegion, listDisplays, resolveDisplay } from './capture';
 import { DoubleEscapeDetector, HotkeyManager } from './hotkeys';
 import { ActionExecutor } from './input/executor';
 import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
 import { createTrayIcon } from './tray-icon';
 import {
+
   clampHudPosition,
   createHudWindow,
   createOverlayWindow,
@@ -37,6 +38,7 @@ app.setPath('userData', join(app.getPath('appData'), 'spacedive'));
 if (process.platform === 'win32') {
   app.setAppUserModelId('dev.spacedive.desktop');
 }
+
 
 let hudWin: BrowserWindow | null = null;
 let overlayWin: BrowserWindow | null = null;
@@ -103,7 +105,10 @@ if (!singleLock) {
       loadSession: () => store.loadSession(),
       saveSession: (session) => store.saveSession(session),
       clearSession: () => store.clearSession(),
-      captureFrame: (displayId, modelSpeed) => captureScreenFrame({ displayId, modelSpeed }),
+      captureFrame: (displayId, modelSpeed, markPoint) =>
+        captureScreenFrame({ displayId, modelSpeed, markPoint }),
+      captureRegion: (displayId, region) =>
+        captureZoomRegion({ displayId, region }),
       resolveDisplay,
       executor,
       onSnapshot: (snap: SessionSnapshot) => broadcast('sd:snapshot', snap),
@@ -208,7 +213,11 @@ if (!singleLock) {
         const safe = clampHudPosition(b.x, b.y, b.width, b.height);
         if (safe.x !== b.x || safe.y !== b.y) {
           hudWin.setBounds({ x: safe.x, y: safe.y, width: b.width, height: b.height }, false);
-          store.updateSettings({ hudPosition: safe });
+          try {
+            store.updateSettings({ hudPosition: safe });
+          } catch {
+            // Non-fatal: window moved even if config file is read-only
+          }
         }
       }
       executor.resetCursorBaseline();
@@ -247,7 +256,11 @@ if (!singleLock) {
             click: () => {
               const hud = ensureHud();
               resetHudWindowPosition(hud);
-              store.updateSettings({ hudPosition: undefined });
+              try {
+                store.updateSettings({ hudPosition: undefined });
+              } catch {
+                // Non-fatal on read-only profiles
+              }
               hud.show();
               hud.focus();
             },
@@ -402,13 +415,21 @@ if (!singleLock) {
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
       const next = moveHudWindowBy(hudWin, dx, dy);
       if (commit) {
-        store.updateSettings({ hudPosition: next });
+        try {
+          store.updateSettings({ hudPosition: next });
+        } catch {
+          // Non-fatal: position stays applied for this session even on read-only profiles
+        }
       }
     });
     ipcMain.handle('sd:reset-hud-position', () => {
       if (!alive(hudWin)) return;
       resetHudWindowPosition(hudWin);
-      store.updateSettings({ hudPosition: undefined });
+      try {
+        store.updateSettings({ hudPosition: undefined });
+      } catch {
+        // Non-fatal on read-only profiles
+      }
     });
     ipcMain.handle('sd:quit-app', () => {
       isQuitting = true;

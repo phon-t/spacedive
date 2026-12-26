@@ -84,7 +84,7 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
             type: 'image_url',
             image_url: {
               url: `data:${msg.image.mimeType};base64,${msg.image.base64}`,
-              detail: req.modelSpeed === 'fastest' ? 'low' : 'auto',
+              detail: req.modelSpeed === 'fastest' ? 'auto' : 'high',
             },
           });
           messages.push({ role: 'user', content });
@@ -142,7 +142,7 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
                 type: 'image_url',
                 image_url: {
                   url: `data:${latest.mime};base64,${latest.base64}`,
-                  detail: req.modelSpeed === 'fastest' ? 'low' : 'auto',
+                  detail: req.modelSpeed === 'fastest' ? 'auto' : 'high',
                 },
               },
             ],

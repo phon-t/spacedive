@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ComputerAction, DisplayInfo } from '../../shared/types';
-import { checkAborted, normToDisplayPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
+import { checkAborted, normToPhysicalPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
 
 const execFileAsync = promisify(execFile);
 
@@ -64,7 +64,7 @@ ${script}
 
     switch (action.type) {
       case 'move_mouse': {
-        const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
+        const { x, y } = normToPhysicalPx(action.x ?? 0.5, action.y ?? 0.5, display);
         await this.runPs(`[SDInput]::SetCursorPos(${x}, ${y}) | Out-Null`, opts.signal);
         break;
       }
@@ -72,7 +72,7 @@ ${script}
       case 'double_click':
       case 'right_click':
       case 'middle_click': {
-        const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
+        const { x, y } = normToPhysicalPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const down = action.type === 'right_click' ? '0x0008' : action.type === 'middle_click' ? '0x0020' : '0x0002';
         const up = action.type === 'right_click' ? '0x0010' : action.type === 'middle_click' ? '0x0040' : '0x0004';
         const repeat = action.type === 'double_click' ? 2 : 1;
@@ -89,8 +89,8 @@ ${script}
         break;
       }
       case 'drag': {
-        const start = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
-        const end = normToDisplayPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
+        const start = normToPhysicalPx(action.x ?? 0.5, action.y ?? 0.5, display);
+        const end = normToPhysicalPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
         const steps = 10;
         const stepMs = Math.max(8, Math.round(opts.dragDurationMs / steps));
         await this.runPs(`
@@ -110,7 +110,7 @@ ${script}
         break;
       }
       case 'scroll': {
-        const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
+        const { x, y } = normToPhysicalPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const dy = Number.isFinite(action.dy) ? Math.round(-(action.dy ?? 0) * 120) : 0;
         const dx = Number.isFinite(action.dx) ? Math.round((action.dx ?? 0) * 120) : 0;
         await this.runPs(`

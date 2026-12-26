@@ -91,8 +91,13 @@ export function SettingsApp() {
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [savedToast, setSavedToast] = useState('');
+  const [saveError, setSaveError] = useState<{ message: string; patch: Partial<SpaceDiveSettings> } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPatchRef = useRef<Partial<SpaceDiveSettings> | null>(null);
+  const lastSavedRef = useRef<SpaceDiveSettings | null>(null);
+  const settingsRef = useRef<SpaceDiveSettings | null>(null);
+  settingsRef.current = settings;
 
   const themeMode = settings?.theme ?? 'system';
   const accentPreset: AccentPreset = settings?.accentPreset ?? 'monochrome';
@@ -110,6 +115,7 @@ export function SettingsApp() {
     }
 
     void spaceDive.getSettings().then((s) => {
+      lastSavedRef.current = s;
       setSettings(s);
       setSelectedProviderId(s.activeProviderId);
       if (forceWizard || !s.onboardingComplete) {
@@ -121,6 +127,7 @@ export function SettingsApp() {
     void spaceDive.listDisplays().then(setDisplays);
 
     const offSettings = spaceDive.onSettings((s) => {
+      lastSavedRef.current = s;
       setSettings(s);
     });
     const offSnap = spaceDive.onSnapshot((snap) => setMemory(snap.memory));
@@ -134,23 +141,61 @@ export function SettingsApp() {
 
   if (!settings) return null;
 
+  const cancelPendingSave = () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingPatchRef.current = null;
+  };
+
   const flashSaved = (msg = 'Saved') => {
     setSavedToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setSavedToast(''), 1400);
   };
 
-  const commit = async (patch: Partial<SpaceDiveSettings>, msg = 'Saved') => {
-    const next = await spaceDive.updateSettings(patch);
-    setSettings(next);
-    if (msg) flashSaved(msg);
+  const commit = async (patch: Partial<SpaceDiveSettings>, msg = 'Saved'): Promise<boolean> => {
+    // Always cancel any stale queued debounced patch so an older snapshot (e.g. pre-delete providers)
+    // can never fire later and overwrite this newer write.
+    cancelPendingSave();
+    try {
+      const next = await spaceDive.updateSettings(patch);
+      lastSavedRef.current = next;
+      setSettings(next);
+      setSaveError(null);
+      if (msg) flashSaved(msg);
+      return true;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      if (lastSavedRef.current) {
+        setSettings(lastSavedRef.current);
+      }
+      setSavedToast('');
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setSaveError({
+        message: detail || 'Failed to save settings to disk.',
+        patch,
+      });
+      return false;
+    }
   };
 
   const commitDebounced = (patch: Partial<SpaceDiveSettings>, msg = 'Saved') => {
+    const merged: Partial<SpaceDiveSettings> = {
+      ...(pendingPatchRef.current ?? {}),
+      ...patch,
+    };
+    pendingPatchRef.current = merged;
     setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      void commit(patch, msg);
+      const toSend = pendingPatchRef.current;
+      saveTimerRef.current = null;
+      pendingPatchRef.current = null;
+      if (toSend) {
+        void commit(toSend, msg);
+      }
     }, 350);
   };
 
@@ -167,12 +212,16 @@ export function SettingsApp() {
         return copy;
       });
     }
-    const providers = settings.providers.map((p) => (p.id === id ? { ...p, ...patch } : p));
+    const baseProviders =
+      pendingPatchRef.current?.providers ?? settingsRef.current?.providers ?? settings.providers;
+    const providers = baseProviders.map((p) => (p.id === id ? { ...p, ...patch } : p));
     if (debounce) commitDebounced({ providers }, 'Updated');
     else void commit({ providers }, 'Updated');
   };
 
   const addCustomProvider = async () => {
+    cancelPendingSave();
+    const cur = settingsRef.current ?? settings;
     const id = `custom_${Date.now()}`;
     const next: ProviderProfile = {
       id,
@@ -185,21 +234,25 @@ export function SettingsApp() {
       supportsRealtimeVoice: false,
       setupHint: 'Enter your OpenAI-compatible Base URL and API key, then click Test to fetch models.',
     };
-    await commit({ providers: [...settings.providers, next] }, 'Added provider');
-    setSelectedProviderId(id);
+    const ok = await commit({ providers: [...cur.providers, next] }, 'Added provider');
+    if (ok) setSelectedProviderId(id);
   };
 
   const deleteProvider = async (id: string) => {
-    if (settings.providers.length <= 1) return;
-    const remaining = settings.providers.filter((p) => p.id !== id);
+    // Cancel any pending debounced provider edit BEFORE reading/filtering and committing
+    // so an older providers array can never resurrect the deleted provider 350ms later.
+    cancelPendingSave();
+    const cur = settingsRef.current ?? settings;
+    if (cur.providers.length <= 1) return;
+    const remaining = cur.providers.filter((p) => p.id !== id);
     const activeProviderId =
-      settings.activeProviderId === id ? remaining[0].id : settings.activeProviderId;
+      cur.activeProviderId === id ? remaining[0].id : cur.activeProviderId;
     const fallbackProviderId =
-      settings.fallbackProviderId === id || settings.fallbackProviderId === activeProviderId
+      cur.fallbackProviderId === id || cur.fallbackProviderId === activeProviderId
         ? undefined
-        : settings.fallbackProviderId;
-    await commit({ providers: remaining, activeProviderId, fallbackProviderId }, 'Removed provider');
-    setSelectedProviderId(activeProviderId);
+        : cur.fallbackProviderId;
+    const ok = await commit({ providers: remaining, activeProviderId, fallbackProviderId }, 'Removed provider');
+    if (ok) setSelectedProviderId(activeProviderId);
   };
 
   const handleTest = async (profile: ProviderProfile) => {
@@ -314,12 +367,37 @@ export function SettingsApp() {
           </button>
           <div className="st-sidebar-foot">
             <span className="st-license-badge">MIT · v0.1</span>
-            {savedToast && <span className="st-toast">{savedToast}</span>}
+            {saveError ? (
+              <span className="st-toast error" role="alert">Save failed</span>
+            ) : (
+              savedToast && <span className="st-toast">{savedToast}</span>
+            )}
           </div>
         </div>
       </aside>
 
       <main className="st-main">
+        {saveError && (
+          <div className="st-save-error" role="alert">
+            <span><strong>Could not save settings:</strong> {saveError.message}</span>
+            <div className="st-save-error-actions">
+              <button
+                type="button"
+                className="st-btn"
+                onClick={() => void commit(saveError.patch, 'Saved')}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                className="st-btn link"
+                onClick={() => setSaveError(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {/* PROVIDERS TAB */}
         {tab === 'providers' && (
           <section className="st-section">
