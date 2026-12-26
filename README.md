@@ -11,12 +11,16 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 ---
 ## Download
 
-**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.12.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
+**Windows:** grab a file from the [latest release](https://github.com/phon-t/spacedive/releases/latest):
+- `SpaceDive-Setup-0.1.13.exe` (recommended) — installer with uninstall support and 1-click in-app updates.
+- `SpaceDive-0.1.13-portable.exe` — standalone portable app, no install needed.
 
-> **Windows SmartScreen notice:** The portable `.exe` is currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch it, click **More info → Run anyway**. You can verify file integrity against `SHA256SUMS.txt` on the release page:
+(macOS/Linux builds can be made from source, see below.)
+
+> **Windows SmartScreen notice:** The `.exe` files are currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch it, click **More info → Run anyway**. You can verify file integrity against `SHA256SUMS.txt` on the release page:
 >
 > ```powershell
-> Get-FileHash .\SpaceDive-0.1.12.exe -Algorithm SHA256
+> Get-FileHash .\SpaceDive-Setup-0.1.13.exe -Algorithm SHA256
 > ```
 >
 > Maintainers can enable automatic Authenticode signing by setting `CSC_LINK` and `CSC_KEY_PASSWORD` secrets in GitHub Actions.

@@ -301,7 +301,9 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   privacy: {
     ephemeralMediaOnly: true,
     saveTranscriptHistory: false,
-    excludeOverlayFromCapture: true,
+    // Visible in screen shares (Discord/Zoom/Meet) by default; SpaceDive still hides itself
+    // internally when capturing screenshots for the AI model.
+    excludeOverlayFromCapture: false,
     blockedWindowPatterns: ['1Password', 'Bitwarden', 'KeePass', 'Keychain Access'],
   },
   inputDriver: 'auto',

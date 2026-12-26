@@ -65,6 +65,100 @@ export class AudioEngine {
     this.active = true;
   }
 
+  /**
+   * Captures microphone audio with simple RMS voice activity detection (VAD).
+   * Calls `onUtterance(pcm16Base64, sampleRate)` automatically after ~0.85s of silence
+   * once speech has been detected, so non-realtime providers (DeepSeek/OpenRouter/Anthropic/etc.)
+   * get responsive hands-free voice control.
+   */
+  async startSttMic(opts: {
+    sampleRate?: number;
+    vadThreshold?: number;
+    silenceMs?: number;
+    maxUtteranceMs?: number;
+    onLevel: (level: number) => void;
+    onSpeakingChange?: (speaking: boolean) => void;
+    onUtterance: (pcm16Base64: string, sampleRate: number) => void;
+  }): Promise<void> {
+    const threshold = opts.vadThreshold ?? 0.028;
+    const silenceMs = opts.silenceMs ?? 900;
+    const maxMs = opts.maxUtteranceMs ?? 15_000;
+
+    let speaking = false;
+    let speechStartedAt = 0;
+    let lastLoudAt = 0;
+    let preRoll: Int16Array[] = [];
+    let chunks: Int16Array[] = [];
+    let actualRate = opts.sampleRate ?? 16000;
+
+    const flush = () => {
+      if (chunks.length === 0) return;
+      const total = chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Int16Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+      chunks = [];
+      speaking = false;
+      speechStartedAt = 0;
+      lastLoudAt = 0;
+      opts.onSpeakingChange?.(false);
+      if (total > actualRate * 0.25) {
+        opts.onUtterance(arrayBufferToBase64(merged.buffer), actualRate);
+      }
+    };
+
+    await this.startMic({
+      sampleRate: opts.sampleRate ?? 16000,
+      onLevel: (level) => {
+        opts.onLevel(level);
+      },
+      onPcmChunk: () => undefined,
+    });
+
+    if (!this.processor || !this.captureCtx) return;
+    actualRate = this.captureCtx.sampleRate;
+    this.processor.onaudioprocess = (ev) => {
+      if (!this.active) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      let sumSq = 0;
+      const pcm = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        sumSq += s * s;
+        pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      const rms = Math.sqrt(sumSq / input.length);
+      opts.onLevel(Math.min(1, rms * 7));
+
+      const now = Date.now();
+      if (rms >= threshold) {
+        lastLoudAt = now;
+        if (!speaking) {
+          speaking = true;
+          speechStartedAt = now;
+          chunks = [...preRoll];
+          preRoll = [];
+          opts.onSpeakingChange?.(true);
+        }
+        chunks.push(pcm);
+        if (now - speechStartedAt >= maxMs) {
+          flush();
+        }
+      } else if (speaking) {
+        chunks.push(pcm);
+        if (now - lastLoudAt >= silenceMs) {
+          flush();
+        }
+      } else {
+        preRoll.push(pcm);
+        if (preRoll.length > 4) preRoll.shift();
+      }
+    };
+  }
+
   stopMic(): void {
     this.active = false;
     if (this.processor) {

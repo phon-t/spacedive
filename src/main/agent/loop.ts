@@ -83,6 +83,16 @@ export interface AgentLoopDeps {
   onSpeakText?: (text: string) => void;
   onStopAudio?: () => void;
   onOverlayResetInteractive?: () => void;
+  /** Runs around real desktop input / UI-tree inspection to blur SpaceDive's HUD and dodge overlapping clicks. */
+  withInputTargetReady?: <T>(
+    opts: {
+      isKeyboard?: boolean;
+      point?: { x: number; y: number };
+      display?: DisplayInfo;
+      dryRun?: boolean;
+    },
+    fn: () => Promise<T>,
+  ) => Promise<T>;
   createAdapter?: (profile: ProviderProfile) => TurnModelAdapter;
   createRealtime?: typeof createRealtimeSession;
 }
@@ -409,7 +419,7 @@ export class AgentLoop {
       this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
       this.statusLine =
         this.state === 'listening'
-          ? 'Listening — speak or type anytime'
+          ? 'Listening — speak a command…'
           : 'Ready — type an instruction or "/" for commands';
     }
     this.emit();
@@ -1376,7 +1386,13 @@ export class AgentLoop {
       const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
       const query = typeof call.args.query === 'string' ? call.args.query : '';
       const reader = this.deps.readUiTree ?? readUiTree;
-      const res = await reader(display, { query, dryRun: settings.dryRun, signal });
+      const runRead = () => reader(display, { query, dryRun: settings.dryRun, signal });
+      const res = this.deps.withInputTargetReady
+        ? await this.deps.withInputTargetReady(
+            { isKeyboard: true, display, dryRun: settings.dryRun },
+            runRead,
+          )
+        : await runRead();
       if (res.ok) {
         this.lastUiElements = res.elements;
         for (const el of res.elements) {
@@ -1425,23 +1441,34 @@ export class AgentLoop {
           ? call.args.clickType
           : 'click';
       const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
-      const outcome = await this.deps.executor.run(
-        {
-          type: clickKind,
-          x: target.x / 1000,
-          y: target.y / 1000,
-          label: `${target.name} (#${target.ref})`,
-        },
-        display,
-        {
-          speed: settings.actionSpeed,
-          driverMode: settings.inputDriver,
-          dryRun: settings.dryRun,
-          humanInputPriority: settings.safety.humanInputPriority,
-          mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
-          signal,
-        },
-      );
+      const execClickEl = () =>
+        this.deps.executor.run(
+          {
+            type: clickKind,
+            x: target.x / 1000,
+            y: target.y / 1000,
+            label: `${target.name} (#${target.ref})`,
+          },
+          display,
+          {
+            speed: settings.actionSpeed,
+            driverMode: settings.inputDriver,
+            dryRun: settings.dryRun,
+            humanInputPriority: settings.safety.humanInputPriority,
+            mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
+            signal,
+          },
+        );
+      const outcome = this.deps.withInputTargetReady
+        ? await this.deps.withInputTargetReady(
+            {
+              point: { x: target.x / 1000, y: target.y / 1000 },
+              display,
+              dryRun: settings.dryRun,
+            },
+            execClickEl,
+          )
+        : await execClickEl();
       if (outcome.supersededByHuman) {
         this.state = 'paused';
         this.statusLine = 'Paused — you moved the mouse';
@@ -1501,14 +1528,29 @@ export class AgentLoop {
       this.emit();
 
       const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
-      const outcome = await this.deps.executor.run(computerAction, display, {
-        speed: settings.actionSpeed,
-        driverMode: settings.inputDriver,
-        dryRun: settings.dryRun,
-        humanInputPriority: settings.safety.humanInputPriority,
-        mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
-        signal,
-      });
+      const isKeyboard =
+        computerAction.type === 'type_text' ||
+        computerAction.type === 'press_key' ||
+        computerAction.type === 'hotkey';
+      const point =
+        computerAction.x !== undefined && computerAction.y !== undefined
+          ? { x: computerAction.x, y: computerAction.y }
+          : undefined;
+      const runExec = () =>
+        this.deps.executor.run(computerAction, display, {
+          speed: settings.actionSpeed,
+          driverMode: settings.inputDriver,
+          dryRun: settings.dryRun,
+          humanInputPriority: settings.safety.humanInputPriority,
+          mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
+          signal,
+        });
+      const outcome = this.deps.withInputTargetReady
+        ? await this.deps.withInputTargetReady(
+            { isKeyboard, point, display, dryRun: settings.dryRun },
+            runExec,
+          )
+        : await runExec();
 
       if (outcome.supersededByHuman) {
         this.state = 'paused';
@@ -1909,5 +1951,16 @@ export class AgentLoop {
   commitAudio(): void {
     if (this.muted || !this.realtime) return;
     this.realtime.commitAudio();
+  }
+
+  reportVoiceError(message: string): void {
+    const clean = message.trim() || 'Microphone unavailable.';
+    this.lastError = clean;
+    this.statusLine = clean.slice(0, 96);
+    if (this.state === 'listening') {
+      this.state = 'paused';
+    }
+    this.addTranscript('system', `Voice error: ${clean}`, { status: 'error' });
+    this.emit();
   }
 }

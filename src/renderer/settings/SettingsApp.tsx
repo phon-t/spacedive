@@ -29,11 +29,14 @@ import type {
   ReplyMode,
   SpaceDiveSettings,
   ThemeMode,
+  UpdateCheckResult,
+  UpdateProgress,
 } from '@shared/types';
 import {
   Brain,
   CheckCircle2,
   Command,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -90,6 +93,10 @@ export function SettingsApp() {
   const [newKeyword, setNewKeyword] = useState('');
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
+  const [appVersion, setAppVersion] = useState<string>('0.1.13');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [savedToast, setSavedToast] = useState('');
   const [saveError, setSaveError] = useState<{ message: string; patch: Partial<SpaceDiveSettings> } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -125,13 +132,16 @@ export function SettingsApp() {
     void spaceDive.getSnapshot().then((snap) => setMemory(snap.memory));
     void spaceDive.getPermissions().then(setPermissions);
     void spaceDive.listDisplays().then(setDisplays);
+    void spaceDive.getAppVersion().then(setAppVersion);
 
+    const offProgress = spaceDive.onUpdateProgress((p) => setUpdateProgress(p));
     const offSettings = spaceDive.onSettings((s) => {
       lastSavedRef.current = s;
       setSettings(s);
     });
     const offSnap = spaceDive.onSnapshot((snap) => setMemory(snap.memory));
     return () => {
+      offProgress();
       offSettings();
       offSnap();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1613,8 +1623,73 @@ export function SettingsApp() {
                     })
                   }
                 />
-                <span>Exclude SpaceDive HUD &amp; overlay from screen captures</span>
+                <span>Hide SpaceDive HUD, cursor &amp; overlay from screen shares (Discord, Zoom, Meet, OBS)</span>
               </label>
+              <p className="st-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+                Off by default so viewers can see SpaceDive during screen sharing. SpaceDive still hides itself briefly when capturing its own screenshots for the AI model.
+              </p>
+            </div>
+
+            <div className="st-group">
+              <h2>App Updates</h2>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 500 }}>
+                    Installed version: <span className="mono">v{appVersion}</span>
+                  </div>
+                  <div className="st-hint" style={{ marginTop: 3 }}>
+                    {updateProgress && updateProgress.phase !== 'idle'
+                      ? updateProgress.message
+                      : updateInfo?.status === 'available'
+                        ? `New version v${updateInfo.latestVersion} is ready to install.`
+                        : updateInfo?.status === 'up-to-date'
+                          ? `You're up to date (v${appVersion}).`
+                          : updateInfo?.status === 'error'
+                            ? `Update check failed: ${updateInfo.error}`
+                            : 'Check GitHub Releases to download and install updates in one click.'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="st-btn"
+                    disabled={checkingUpdate || updateProgress?.phase === 'downloading' || updateProgress?.phase === 'installing'}
+                    onClick={() => {
+                      setCheckingUpdate(true);
+                      void spaceDive
+                        .checkForUpdates()
+                        .then(setUpdateInfo)
+                        .finally(() => setCheckingUpdate(false));
+                    }}
+                  >
+                    <RefreshCw size={13} strokeWidth={1.75} />
+                    {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                  </button>
+                  {updateInfo?.status === 'available' && (
+                    <button
+                      type="button"
+                      className="st-btn primary"
+                      disabled={updateProgress?.phase === 'downloading' || updateProgress?.phase === 'verifying' || updateProgress?.phase === 'installing'}
+                      onClick={() => void spaceDive.installUpdate()}
+                    >
+                      <Download size={13} strokeWidth={1.75} />
+                      Update to v{updateInfo.latestVersion}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {updateProgress && (updateProgress.phase === 'downloading' || updateProgress.phase === 'verifying' || updateProgress.phase === 'installing') && (
+                <div style={{ marginTop: 10, height: 6, borderRadius: 999, background: 'var(--bg-subtle)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${Math.max(4, Math.min(100, updateProgress.percent))}%`,
+                      background: 'var(--accent)',
+                      transition: 'width 0.18s ease',
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </section>
         )}

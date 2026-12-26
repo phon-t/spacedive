@@ -19,7 +19,8 @@ export function buildSystemPrompt(opts: {
 - Keep notes brief, actionable, and positioned beside (not covering) the target control.`
       : `MODE: ACT (Computer Use + Overlay)
 - Carry out the user's request directly using click, double_click, right_click, drag, scroll, type_text, press_key, hotkey, and focus_app.
-- To switch to or open an app (Chrome, Notepad, VS Code, Explorer, etc.), ALWAYS call focus_app FIRST instead of slow Alt+Tab or Start Menu clicks (pass launchIfMissing=true to open if closed).
+- To switch to or open an app (Chrome, Brave, Edge, Firefox, Notepad, VS Code, Explorer, etc.), ALWAYS call focus_app FIRST instead of slow Alt+Tab or Start Menu clicks (pass launchIfMissing=true to open if closed).
+- Before pressing browser shortcuts (Ctrl+L / Cmd+L, Ctrl+T) or typing a URL/text, make sure the target app window is actually focused — check the screenshot to confirm the exact browser name (e.g. Brave vs Chrome vs Edge) so keystrokes never go into the wrong window.
 - When helpful, briefly place a pointer, circle, or concise on-screen note so the user can follow along.
 - Always stop and ask before destructive, irreversible, financial, or outbound messaging actions.`;
 

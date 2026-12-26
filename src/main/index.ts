@@ -1,8 +1,9 @@
+import { app, BrowserWindow, ipcMain, Menu, screen, session, shell, Tray } from 'electron';
 import { join } from 'node:path';
-import { app, BrowserWindow, ipcMain, Menu, screen, shell, Tray } from 'electron';
 import type {
   ActionSpeed,
   ConfirmDecision,
+  DisplayInfo,
   ModelSpeed,
   ProviderProfile,
   ReplyMode,
@@ -18,6 +19,8 @@ import { ActionExecutor } from './input/executor';
 import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
 import { createTrayIcon } from './tray-icon';
+import { SpaceDiveUpdater } from './updater';
+import { transcribeSpeech } from './voice/stt';
 import {
   clampHudPosition,
   createHudWindow,
@@ -36,7 +39,6 @@ let settingsWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 
-
 // Show "SpaceDive" (not the package description) in taskbar / Alt-Tab / Task Manager.
 app.setName('SpaceDive');
 // Keep the pre-rename userData folder so existing settings/keys are not orphaned.
@@ -44,6 +46,7 @@ app.setPath('userData', join(app.getPath('appData'), 'spacedive'));
 if (process.platform === 'win32') {
   app.setAppUserModelId('dev.spacedive.desktop');
 }
+
 const hotkeys = new HotkeyManager();
 const doubleEsc = new DoubleEscapeDetector(1000);
 
@@ -62,6 +65,113 @@ function broadcast(channel: string, ...args: unknown[]): void {
 function resetOverlayClickThrough(): void {
   if (alive(overlayWin)) {
     overlayWin.setIgnoreMouseEvents(true, { forward: true });
+  }
+}
+
+const sleepMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+let captureHideDepth = 0;
+let captureHideQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Hides SpaceDive's HUD and overlay windows internally while SpaceDive captures a
+ * screenshot for the AI model — EVEN when `excludeOverlayFromCapture` is false so
+ * friends can still see SpaceDive in Discord/Zoom/Meet screen shares.
+ */
+function withHiddenForCapture<T>(
+  excludeAlways: boolean,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (excludeAlways) return fn();
+  const run = async (): Promise<T> => {
+    const wins = [hudWin, overlayWin].filter((w): w is BrowserWindow => alive(w) && w.isVisible());
+    const useOpacityFallback = process.platform === 'linux';
+    if (captureHideDepth === 0 && wins.length > 0) {
+      for (const w of wins) {
+        if (useOpacityFallback) {
+          w.setOpacity(0);
+        } else {
+          w.setContentProtection(true);
+        }
+      }
+      await sleepMs(useOpacityFallback ? 24 : 18);
+    }
+    captureHideDepth++;
+    try {
+      return await fn();
+    } finally {
+      captureHideDepth = Math.max(0, captureHideDepth - 1);
+      if (captureHideDepth === 0 && wins.length > 0) {
+        for (const w of wins) {
+          if (!alive(w)) continue;
+          if (useOpacityFallback) {
+            w.setOpacity(1);
+          } else {
+            w.setContentProtection(false);
+          }
+        }
+      }
+    }
+  };
+  const next = captureHideQueue.then(run, run);
+  captureHideQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/**
+ * Ensures SpaceDive never types shortcuts/URLs into its own session chat or clicks
+ * on top of its own floating HUD bar.
+ */
+async function withInputTargetReady<T>(
+  opts: {
+    isKeyboard?: boolean;
+    point?: { x: number; y: number };
+    display?: DisplayInfo;
+    dryRun?: boolean;
+  },
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (opts.dryRun || !alive(hudWin)) return fn();
+
+  let blurred = false;
+  let dodgedHud = false;
+
+  if (hudWin.isFocused()) {
+    hudWin.blur();
+    blurred = true;
+  }
+
+  if (opts.point && opts.display && hudWin.isVisible()) {
+    const dipX = opts.display.bounds.x + opts.point.x * opts.display.bounds.width;
+    const dipY = opts.display.bounds.y + opts.point.y * opts.display.bounds.height;
+    const hb = hudWin.getBounds();
+    const pad = 6;
+    if (
+      dipX >= hb.x - pad &&
+      dipX <= hb.x + hb.width + pad &&
+      dipY >= hb.y - pad &&
+      dipY <= hb.y + hb.height + pad
+    ) {
+      dodgedHud = true;
+      hudWin.setIgnoreMouseEvents(true);
+      hudWin.setOpacity(0);
+    }
+  }
+
+  if (blurred || dodgedHud) {
+    await sleepMs(opts.isKeyboard ? 36 : 18);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (dodgedHud && alive(hudWin)) {
+      hudWin.setOpacity(1);
+      hudWin.setIgnoreMouseEvents(false);
+    }
   }
 }
 
@@ -85,7 +195,23 @@ if (!singleLock) {
   app.quit();
 } else {
   app.whenReady().then(() => {
+    // Allow microphone access cleanly inside SpaceDive's renderer (for Realtime + STT voice control).
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(permission === 'media' || permission === 'clipboard-read' || permission === 'notifications');
+    });
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+      return permission === 'media' || permission === 'clipboard-read' || permission === 'notifications';
+    });
+
     const store = new SpaceDiveStore(app.getPath('userData'));
+    const updater = new SpaceDiveUpdater(
+      app.getVersion(),
+      (progress) => broadcast('sd:update-progress', progress),
+      () => {
+        isQuitting = true;
+        app.quit();
+      },
+    );
     const executor = new ActionExecutor({
       onCursorUpdate: (c) => loop.setCursor(c),
       getPhysicalCursor: () => screen.getCursorScreenPoint(),
@@ -104,9 +230,20 @@ if (!singleLock) {
       saveSession: (session) => store.saveSession(session),
       clearSession: () => store.clearSession(),
       captureFrame: (displayId, modelSpeed, markPoint) =>
-        captureScreenFrame({ displayId, modelSpeed, markPoint }),
+        captureScreenFrame({
+          displayId,
+          modelSpeed,
+          markPoint,
+          withHidden: (fn) =>
+            withHiddenForCapture(store.getSettings().privacy.excludeOverlayFromCapture, fn),
+        }),
       captureRegion: (displayId, region) =>
-        captureZoomRegion({ displayId, region }),
+        captureZoomRegion({
+          displayId,
+          region,
+          withHidden: (fn) =>
+            withHiddenForCapture(store.getSettings().privacy.excludeOverlayFromCapture, fn),
+        }),
       resolveDisplay,
       executor,
       onSnapshot: (snap: SessionSnapshot) => broadcast('sd:snapshot', snap),
@@ -114,6 +251,7 @@ if (!singleLock) {
       onSpeakText: (text) => broadcast('sd:speak-text', text),
       onStopAudio: () => broadcast('sd:stop-audio'),
       onOverlayResetInteractive: resetOverlayClickThrough,
+      withInputTargetReady,
     });
 
     const toggleHudVisibility = () => {
@@ -342,6 +480,20 @@ if (!singleLock) {
       return undefined;
     });
 
+    ipcMain.handle('sd:check-updates', () => updater.checkForUpdates());
+    ipcMain.handle('sd:install-update', () => updater.downloadAndInstall());
+    ipcMain.handle('sd:get-app-version', () => updater.getCurrentVersion());
+
+    // Gentle non-blocking update check ~12s after startup.
+    const updateTimer = setTimeout(() => {
+      void updater.checkForUpdates().then((res) => {
+        if (res.status === 'available') {
+          broadcast('sd:update-available', res);
+        }
+      });
+    }, 12_000);
+    updateTimer.unref?.();
+
     ipcMain.handle('sd:start-session', () => loop.startSession());
     ipcMain.handle('sd:new-session', () => loop.newSession());
     ipcMain.handle('sd:retry-last-turn', () => loop.retryLastTurn());
@@ -369,6 +521,16 @@ if (!singleLock) {
 
     ipcMain.handle('sd:send-audio-chunk', (_e, pcm: string) => loop.sendAudioChunk(pcm));
     ipcMain.handle('sd:commit-audio', () => loop.commitAudio());
+    ipcMain.handle('sd:transcribe-utterance', async (_e, pcm: string, sampleRate: number) => {
+      const res = await transcribeSpeech(pcm, sampleRate, store.getSettings());
+      if (res.ok && res.text && res.text.trim()) {
+        void loop.sendUserText(res.text.trim(), 'voice');
+      } else if (!res.ok && res.error) {
+        loop.reportVoiceError(res.error);
+      }
+      return res;
+    });
+    ipcMain.handle('sd:report-voice-error', (_e, message: string) => loop.reportVoiceError(message));
 
     ipcMain.handle('sd:add-memory', (_e, text: string) => {
       const m = store.addMemory(text);

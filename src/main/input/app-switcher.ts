@@ -65,6 +65,19 @@ export function normalizeAppQuery(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').slice(0, 80);
 }
 
+function sanitizeExecError(err: unknown): string {
+  if (!err) return 'unknown error';
+  const raw = err instanceof Error ? err.message : String(err);
+  // Node execFile puts the full command line (incl. inline PS script) on line 1 of error messages.
+  const firstLine = raw.split(/\r?\n/)[0] ?? raw;
+  if (/^Command failed:/i.test(firstLine)) {
+    const stderr = (err as { stderr?: string }).stderr?.trim();
+    if (stderr) return stderr.split(/\r?\n/)[0].slice(0, 140);
+    return 'window not found or inaccessible';
+  }
+  return firstLine.slice(0, 160);
+}
+
 /**
  * Native cross-platform app switcher/launcher.
  * Replaces slow multi-turn Alt+Tab / Start-Menu vision loops with a single fast OS call.
@@ -95,8 +108,7 @@ export async function focusOrLaunchApp(
     }
     return await focusAppLinux(query, Boolean(opts.launchIfMissing), opts.signal);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, message: `Could not switch to "${query}": ${msg}` };
+    return { ok: false, message: `Could not switch to "${query}": ${sanitizeExecError(err)}` };
   }
 }
 
@@ -143,12 +155,12 @@ if ($shouldLaunch) {
     exit 0
   } catch {
     Write-Output "NOT_FOUND:$query"
-    exit 1
+    exit 0
   }
 }
 
 Write-Output "NOT_FOUND:$query"
-exit 1
+exit 0
 `;
 
   const { stdout } = await execFileAsync(

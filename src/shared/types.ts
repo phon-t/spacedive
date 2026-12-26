@@ -156,8 +156,10 @@ export interface PrivacyConfig {
   ephemeralMediaOnly: boolean;
   /** Keep text transcript in memory only for the current session. */
   saveTranscriptHistory: boolean;
-  /** Exclude SpaceDive overlay windows from screen capture (enabled automatically where OS allows). */
+  /** Exclude SpaceDive overlay windows from screen shares/recordings (default false; SpaceDive always hides itself for its own AI screenshots). */
   excludeOverlayFromCapture: boolean;
+  /** Internal one-time migration marker for switching default screen-share visibility to visible. */
+  screenShareDefaultV2Applied?: boolean;
   /** App window titles to redact/skip capturing. */
   blockedWindowPatterns: string[];
 }
@@ -444,6 +446,27 @@ export interface CaptureFrame {
 
 export type ConfirmDecision = 'approve' | 'approve_session' | 'deny';
 
+export interface UpdateCheckResult {
+  status: 'up-to-date' | 'available' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  assetName?: string;
+  assetSize?: number;
+  downloadUrl?: string;
+  publishedAt?: string;
+  error?: string;
+}
+
+export interface UpdateProgress {
+  phase: 'idle' | 'checking' | 'downloading' | 'verifying' | 'installing' | 'done' | 'error';
+  percent: number;
+  message: string;
+  downloadedBytes?: number;
+  totalBytes?: number;
+}
+
 export interface SpaceDiveAPI {
   // State & settings
   getSnapshot(): Promise<SessionSnapshot>;
@@ -454,6 +477,11 @@ export interface SpaceDiveAPI {
   getPermissions(): Promise<PermissionStatus>;
   openPermissionSettings(target: 'screen' | 'accessibility' | 'mic'): Promise<void>;
   openExternal(url: string): Promise<void>;
+
+  // App updates
+  checkForUpdates(): Promise<UpdateCheckResult>;
+  installUpdate(): Promise<{ ok: boolean; message: string }>;
+  getAppVersion(): Promise<string>;
 
   // Session & steering
   startSession(): Promise<void>;
@@ -474,9 +502,14 @@ export interface SpaceDiveAPI {
   clearAnnotations(): Promise<void>;
   setOverlayInteractive(interactive: boolean): Promise<void>;
 
-  // Audio bridge (for Realtime/Live WS providers)
+  // Audio bridge (Realtime/Live WS + universal STT fallback for REST providers)
   sendAudioChunk(pcm16Base64: string, sampleRate?: number): Promise<void>;
   commitAudio(): Promise<void>;
+  transcribeUtterance(
+    pcm16Base64: string,
+    sampleRate: number,
+  ): Promise<{ ok: boolean; text?: string; error?: string; backend?: string }>;
+  reportVoiceError(message: string): Promise<void>;
 
   // Memory
   addMemory(text: string): Promise<MemoryItem[]>;
@@ -500,4 +533,6 @@ export interface SpaceDiveAPI {
   onSpeakText(cb: (text: string) => void): () => void;
   onStopAudio(cb: () => void): () => void;
   onTriggerEscape(cb: () => void): () => void;
+  onUpdateAvailable(cb: (info: UpdateCheckResult) => void): () => void;
+  onUpdateProgress(cb: (progress: UpdateProgress) => void): () => void;
 }

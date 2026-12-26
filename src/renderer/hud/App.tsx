@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, HUD_WIDTH_PX } from '@shared/defaults';
 import { BUILTIN_MACROS } from '@shared/macros';
 import { filterSlashCommands } from '@shared/slash';
-import type { AccentPreset, ActionSpeed, HudAppearance, MascotConfig, SessionSnapshot, ThemeMode } from '@shared/types';
+import type { AccentPreset, ActionSpeed, HudAppearance, MascotConfig, SessionSnapshot, ThemeMode, UpdateCheckResult } from '@shared/types';
 import {
   Activity,
   ArrowUp,
@@ -55,6 +55,9 @@ export function HudApp() {
   const [input, setInput] = useState('');
   const [slashIdx, setSlashIdx] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
+  const [vadSpeaking, setVadSpeaking] = useState(false);
+  const [voiceTranscribing, setVoiceTranscribing] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [escNotice, setEscNotice] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>('system');
   const [accentPreset, setAccentPreset] = useState<AccentPreset>('monochrome');
@@ -139,6 +142,9 @@ export function HudApp() {
       if (escTimerRef.current) clearTimeout(escTimerRef.current);
       escTimerRef.current = setTimeout(() => setEscNotice(false), 1600);
     });
+    const offUpdate = spaceDive.onUpdateAvailable((info) => {
+      if (info.status === 'available') setUpdateInfo(info);
+    });
     const offPreview = onPreviewAction((ev) => {
       if (ev.type === 'grade') {
         setStudio((prev) => ({
@@ -164,6 +170,7 @@ export function HudApp() {
       offSpeak();
       offStopAudio();
       offEsc();
+      offUpdate();
       offPreview();
       if (escTimerRef.current) clearTimeout(escTimerRef.current);
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
@@ -225,7 +232,8 @@ export function HudApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Mic capture lifecycle (uses provider-specific sampleRate: 16kHz Gemini Live, 24kHz OpenAI Realtime).
+  // Mic capture lifecycle: supports BOTH native Realtime WebSocket streaming AND
+  // universal VAD + Speech-to-Text for non-realtime providers (DeepSeek, OpenRouter, Anthropic, local, etc.).
   useEffect(() => {
     if (!snap) return;
     const shouldRecord =
@@ -233,10 +241,30 @@ export function HudApp() {
       !snap.muted &&
       snap.state !== 'idle' &&
       snap.state !== 'error' &&
-      isElectronEnv &&
-      snap.isRealtime;
-    if (shouldRecord) {
-      if (!audioRef.current) audioRef.current = new AudioEngine();
+      isElectronEnv;
+    if (!shouldRecord) {
+      audioRef.current?.stopMic();
+      setMicLevel(0);
+      setVadSpeaking(false);
+      return;
+    }
+
+    if (!audioRef.current) audioRef.current = new AudioEngine();
+    const handleMicError = (err: unknown) => {
+      setMicLevel(0);
+      setVadSpeaking(false);
+      const msg =
+        err instanceof Error
+          ? err.name === 'NotAllowedError'
+            ? 'Microphone permission denied. Allow mic access in OS Privacy settings.'
+            : err.name === 'NotFoundError'
+              ? 'No microphone detected.'
+              : err.message
+          : String(err);
+      void spaceDive.reportVoiceError(msg);
+    };
+
+    if (snap.isRealtime) {
       const targetRate = /gemini/i.test(snap.activeProviderName) ? 16000 : 24000;
       void audioRef.current
         .startMic({
@@ -244,10 +272,21 @@ export function HudApp() {
           onLevel: setMicLevel,
           onPcmChunk: (b64, actualRate) => void spaceDive.sendAudioChunk(b64, actualRate),
         })
-        .catch(() => setMicLevel(0));
+        .catch(handleMicError);
     } else {
-      audioRef.current?.stopMic();
-      setMicLevel(0);
+      void audioRef.current
+        .startSttMic({
+          sampleRate: 16000,
+          onLevel: setMicLevel,
+          onSpeakingChange: setVadSpeaking,
+          onUtterance: (pcmB64, actualRate) => {
+            setVoiceTranscribing(true);
+            void spaceDive
+              .transcribeUtterance(pcmB64, actualRate)
+              .finally(() => setVoiceTranscribing(false));
+          },
+        })
+        .catch(handleMicError);
     }
   }, [snap?.inputMode, snap?.muted, snap?.state, snap?.isRealtime, snap?.activeProviderName]);
 
@@ -267,6 +306,11 @@ export function HudApp() {
       return;
     }
     setInput('');
+    // Release focus immediately so shortcuts/typing (e.g. Ctrl+L, URLs) go to the target app, not SpaceDive's chat input.
+    if (!text.startsWith('/')) {
+      inputRef.current?.blur();
+      setInputFocused(false);
+    }
     await spaceDive.sendUserText(text, 'text');
   };
 
@@ -529,7 +573,13 @@ export function HudApp() {
                 })}
               </span>
               <span className="sd-voice-status">
-                {escNotice ? 'Stopped (Esc × 2)' : snap.statusLine}
+                {escNotice
+                  ? 'Stopped (Esc × 2)'
+                  : voiceTranscribing
+                    ? 'Transcribing speech…'
+                    : vadSpeaking
+                      ? 'Hearing you…'
+                      : snap.statusLine}
               </span>
             </button>
           ) : (
@@ -573,6 +623,22 @@ export function HudApp() {
                 <Square size={8.5} fill="currentColor" />
               </button>
             )}
+
+            <button
+              type="button"
+              className={`sd-icon-btn ${isListening ? 'mic-live' : ''}`}
+              onClick={() => void handleVoiceToggle()}
+              title={
+                isListening
+                  ? 'Mute voice input'
+                  : snap.isRealtime
+                    ? 'Start live voice control'
+                    : 'Speak a command (auto-transcribes)'
+              }
+              aria-label={isListening ? 'Mute microphone' : 'Start voice input'}
+            >
+              {isListening ? <Mic size={13} strokeWidth={1.75} /> : <MicOff size={13} strokeWidth={1.75} />}
+            </button>
 
             <button
               type="button"
@@ -716,6 +782,19 @@ export function HudApp() {
               Settings
             </button>
           )}
+        </div>
+      )}
+
+      {/* One-click update banner when a newer SpaceDive release is available */}
+      {updateInfo?.status === 'available' && barOpen && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
+        <div className="sd-compact-status" role="status">
+          <span>Update v{updateInfo.latestVersion} available</span>
+          <button
+            type="button"
+            onClick={() => void spaceDive.installUpdate()}
+          >
+            Update now
+          </button>
         </div>
       )}
 

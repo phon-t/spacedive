@@ -655,8 +655,13 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emit();
     },
     setOverlayInteractive: async () => undefined,
+    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.1.13' }),
+    installUpdate: async () => ({ ok: false, message: 'Updates are available in the desktop app.' }),
+    getAppVersion: async () => '0.1.13',
     sendAudioChunk: async () => undefined,
     commitAudio: async () => undefined,
+    transcribeUtterance: async () => ({ ok: false, error: 'Voice transcription requires the desktop app.' }),
+    reportVoiceError: async () => undefined,
     addMemory: async (text) => {
       memory = [...memory, { id: `mem_${Date.now()}`, text: text.trim(), createdAt: Date.now() }];
       emit();
@@ -697,6 +702,8 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       return () => stopAudioListeners.delete(cb);
     },
     onTriggerEscape: () => () => undefined,
+    onUpdateAvailable: () => () => undefined,
+    onUpdateProgress: () => () => undefined,
   };
 
   return api;

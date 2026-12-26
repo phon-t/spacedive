@@ -96,6 +96,7 @@ export async function captureScreenFrame(opts: {
   displayId?: string;
   modelSpeed: ModelSpeed;
   markPoint?: { x: number; y: number };
+  withHidden?: <T>(fn: () => Promise<T>) => Promise<T>;
 }): Promise<CaptureFrame> {
   const display = resolveDisplay(opts.displayId);
   const profile = MODEL_SPEED_PROFILES[opts.modelSpeed];
@@ -104,7 +105,8 @@ export async function captureScreenFrame(opts: {
   const targetWidth = Math.round(Math.min(display.width * display.scaleFactor, profile.maxCaptureWidth));
   const targetHeight = Math.round(targetWidth / aspect);
 
-  const source = await captureDisplaySource(display, opts.displayId, targetWidth, targetHeight);
+  const runCap = () => captureDisplaySource(display, opts.displayId, targetWidth, targetHeight);
+  const source = opts.withHidden ? await opts.withHidden(runCap) : await runCap();
   const size = source.thumbnail.getSize();
   if (size.width === 0 || size.height === 0) {
     throw new Error(
@@ -149,6 +151,7 @@ export async function captureScreenFrame(opts: {
 export async function captureZoomRegion(opts: {
   displayId?: string;
   region: ZoomRegion1000;
+  withHidden?: <T>(fn: () => Promise<T>) => Promise<T>;
 }): Promise<CaptureFrame> {
   const display = resolveDisplay(opts.displayId);
   const physW = Math.round(display.physicalBounds?.width ?? display.width * display.scaleFactor);
@@ -156,7 +159,8 @@ export async function captureZoomRegion(opts: {
   const capW = Math.max(640, Math.min(2560, physW));
   const capH = Math.max(360, Math.round((capW * physH) / Math.max(1, physW)));
 
-  const source = await captureDisplaySource(display, opts.displayId, capW, capH);
+  const runCap = () => captureDisplaySource(display, opts.displayId, capW, capH);
+  const source = opts.withHidden ? await opts.withHidden(runCap) : await runCap();
   const size = source.thumbnail.getSize();
   if (size.width === 0 || size.height === 0) {
     throw new Error('Screen capture returned an empty image (0×0).');

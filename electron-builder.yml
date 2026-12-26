@@ -36,13 +36,25 @@ mac:
 win:
   icon: build/icon.ico
   target:
+    - target: nsis
+      arch: [x64]
     - target: portable
       arch: [x64]
-  artifactName: SpaceDive-${version}.exe
 
 nsis:
+  artifactName: SpaceDive-Setup-${version}.exe
   oneClick: false
+  perMachine: false
   allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SpaceDive
+  uninstallDisplayName: SpaceDive
+  include: build/installer.nsh
+
+portable:
+  artifactName: SpaceDive-${version}-portable.exe
 
 linux:
   category: Utility

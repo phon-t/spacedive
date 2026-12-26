@@ -139,7 +139,14 @@ export class SpaceDiveStore {
             sessionAllowedCategories: [],
           },
           usage: { ...DEFAULT_SETTINGS.usage, ...(raw.settings.usage ?? {}) },
-          privacy: { ...DEFAULT_SETTINGS.privacy, ...(raw.settings.privacy ?? {}) },
+          privacy: {
+            ...DEFAULT_SETTINGS.privacy,
+            ...(raw.settings.privacy ?? {}),
+            excludeOverlayFromCapture: raw.settings.privacy?.screenShareDefaultV2Applied
+              ? Boolean(raw.settings.privacy.excludeOverlayFromCapture)
+              : false,
+            screenShareDefaultV2Applied: true,
+          },
           cursorStyle: { ...DEFAULT_SETTINGS.cursorStyle!, ...(raw.settings.cursorStyle ?? {}) },
           hudAppearance: { ...DEFAULT_SETTINGS.hudAppearance!, ...(raw.settings.hudAppearance ?? {}) },
           mascot: { ...DEFAULT_SETTINGS.mascot!, ...(raw.settings.mascot ?? {}) },
@@ -281,7 +288,9 @@ export class SpaceDiveStore {
       hotkeys: patch.hotkeys ? { ...this.settings.hotkeys, ...patch.hotkeys } : this.settings.hotkeys,
       safety: patch.safety ? { ...this.settings.safety, ...patch.safety } : this.settings.safety,
       usage: patch.usage ? { ...this.settings.usage, ...patch.usage } : this.settings.usage,
-      privacy: patch.privacy ? { ...this.settings.privacy, ...patch.privacy } : this.settings.privacy,
+      privacy: patch.privacy
+        ? { ...this.settings.privacy, ...patch.privacy, screenShareDefaultV2Applied: true }
+        : this.settings.privacy,
       cursorStyle: patch.cursorStyle
         ? { ...DEFAULT_SETTINGS.cursorStyle!, ...this.settings.cursorStyle, ...patch.cursorStyle }
         : this.settings.cursorStyle,

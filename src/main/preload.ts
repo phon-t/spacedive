@@ -22,6 +22,10 @@ const api: SpaceDiveAPI = {
     ipcRenderer.invoke('sd:open-permission-settings', target),
   openExternal: (url: string) => ipcRenderer.invoke('sd:open-external', url),
 
+  checkForUpdates: () => ipcRenderer.invoke('sd:check-updates'),
+  installUpdate: () => ipcRenderer.invoke('sd:install-update'),
+  getAppVersion: () => ipcRenderer.invoke('sd:get-app-version'),
+
   startSession: () => ipcRenderer.invoke('sd:start-session'),
   newSession: () => ipcRenderer.invoke('sd:new-session'),
   retryLastTurn: () => ipcRenderer.invoke('sd:retry-last-turn'),
@@ -42,6 +46,9 @@ const api: SpaceDiveAPI = {
   sendAudioChunk: (pcm16Base64: string, sampleRate?: number) =>
     ipcRenderer.invoke('sd:send-audio-chunk', pcm16Base64, sampleRate),
   commitAudio: () => ipcRenderer.invoke('sd:commit-audio'),
+  transcribeUtterance: (pcm16Base64: string, sampleRate: number) =>
+    ipcRenderer.invoke('sd:transcribe-utterance', pcm16Base64, sampleRate),
+  reportVoiceError: (message: string) => ipcRenderer.invoke('sd:report-voice-error', message),
 
   addMemory: (text: string) => ipcRenderer.invoke('sd:add-memory', text),
   deleteMemory: (id: string) => ipcRenderer.invoke('sd:delete-memory', id),
@@ -85,6 +92,16 @@ const api: SpaceDiveAPI = {
     const listener = () => cb();
     ipcRenderer.on('sd:trigger-escape', listener);
     return () => ipcRenderer.removeListener('sd:trigger-escape', listener);
+  },
+  onUpdateAvailable: (cb: (info: import('../shared/types').UpdateCheckResult) => void) => {
+    const listener = (_: unknown, info: import('../shared/types').UpdateCheckResult) => cb(info);
+    ipcRenderer.on('sd:update-available', listener);
+    return () => ipcRenderer.removeListener('sd:update-available', listener);
+  },
+  onUpdateProgress: (cb: (progress: import('../shared/types').UpdateProgress) => void) => {
+    const listener = (_: unknown, progress: import('../shared/types').UpdateProgress) => cb(progress);
+    ipcRenderer.on('sd:update-progress', listener);
+    return () => ipcRenderer.removeListener('sd:update-progress', listener);
   },
 };
 
