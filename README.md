@@ -1,5 +1,9 @@
 # SpaceDive
 
+<p align="center">
+  <img src="assets/mascot.gif" alt="SpaceDive flame skull mascot" width="320" />
+</p>
+
 **SpaceDive** is an open-source, clean-room, cross-platform (**macOS, Windows, and Linux**) real-time voice and text computer-use desktop agent that works with **any AI model API**.
 
 MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture · No native C++ compilation (`node-gyp`) required.
@@ -7,12 +11,12 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 ---
 ## Download
 
-**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.8.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
+**Windows:** grab the single portable file from the [latest release](https://github.com/phon-t/spacedive/releases/latest) — `SpaceDive-0.1.9.exe`. No installer; just download and run it. (macOS/Linux builds can be made from source, see below.)
 
 > **Windows SmartScreen notice:** The portable `.exe` is currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch it, click **More info → Run anyway**. You can verify file integrity against `SHA256SUMS.txt` on the release page:
 >
 > ```powershell
-> Get-FileHash .\SpaceDive-0.1.8.exe -Algorithm SHA256
+> Get-FileHash .\SpaceDive-0.1.9.exe -Algorithm SHA256
 > ```
 >
 > Maintainers can enable automatic Authenticode signing by setting `CSC_LINK` and `CSC_KEY_PASSWORD` secrets in GitHub Actions.

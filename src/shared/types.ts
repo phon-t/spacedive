@@ -80,6 +80,27 @@ export type AccentPreset = 'monochrome' | 'amber' | 'emerald' | 'cobalt' | 'rose
 export type HudCornerStyle = 'pill' | 'rounded';
 export type HudWidthPreset = 'slim' | 'standard' | 'wide';
 
+export type MascotPaletteId = 'crimson' | 'mono' | 'blue' | 'violet' | 'emerald' | 'solar' | 'custom';
+export type MascotEyeStyle = 'oval' | 'spikey';
+
+export interface MascotConfig {
+  palette: MascotPaletteId;
+  /** Custom hue (0..360) used when palette === 'custom'. */
+  hue: number;
+  /** Flame intensity multiplier (0.4..1.6). */
+  intensity: number;
+  eyeStyle: MascotEyeStyle;
+  /** When true, suppresses outer colored flames/embers and renders only the low-intensity small white core flame. */
+  flameOff: boolean;
+  /** Pause idle animation (still reacts smoothly to palette/eye changes). */
+  paused: boolean;
+}
+
+export interface HudPosition {
+  x: number;
+  y: number;
+}
+
 export interface CursorStyle {
   shape: CursorShape;
   size: CursorSize;
@@ -180,6 +201,10 @@ export interface SpaceDiveSettings {
   cursorStyle?: CursorStyle;
   /** Compact floating bar sizing, translucency, and corner shape. */
   hudAppearance?: HudAppearance;
+  /** Animated Flame Skull mascot customization. */
+  mascot?: MascotConfig;
+  /** Saved screen coordinates for the draggable floating HUD window. */
+  hudPosition?: HudPosition;
 }
 
 export type RiskCategory =
@@ -447,6 +472,8 @@ export interface SpaceDiveAPI {
   setHudExpanded(expanded: boolean): Promise<void>;
   setHudHeight(heightPx: number): Promise<void>;
   setHudInteractive(interactive: boolean): Promise<void>;
+  moveHudBy(dx: number, dy: number, commit?: boolean): Promise<void>;
+  resetHudPosition(): Promise<void>;
   quitApp(): Promise<void>;
 
   // Event subscriptions

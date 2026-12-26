@@ -28,6 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useState } from 'react';
+import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
 import { spaceDive } from '../lib/bridge';
 import { CursorPreviewPad } from '../overlay/VirtualCursor';
 import './onboarding.css';
@@ -74,6 +75,7 @@ export function OnboardingWizard({
   const totalSteps = 4;
   const cursorStyle: CursorStyle = settings.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!;
   const accentPreset: AccentPreset = settings.accentPreset ?? 'monochrome';
+  const mascot = settings.mascot ?? DEFAULT_SETTINGS.mascot!;
 
   const featuredProviders = FEATURED_PROVIDER_IDS.map((id) =>
     settings.providers.find((p) => p.id === id),
@@ -114,7 +116,9 @@ export function OnboardingWizard({
       <div className="ob-card" role="dialog" aria-label="SpaceDive first-run setup">
         <header className="ob-head">
           <div className="ob-brand">
-            <span className="ob-mark" aria-hidden="true" />
+            <span style={{ width: 22, height: 22, display: 'inline-flex', alignItems: 'center' }} aria-hidden="true">
+              <FlameSkullCanvas config={mascot} variant="avatar" />
+            </span>
             <span>SpaceDive Setup</span>
           </div>
           <button

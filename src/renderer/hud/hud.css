@@ -66,6 +66,60 @@
   border-color: var(--text-secondary);
 }
 
+.sd-mascot-dock {
+  width: 78px;
+  height: 84px;
+  border-radius: 18px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  cursor: grab;
+  overflow: visible;
+  filter: none;
+}
+
+.sd-mascot-dock.core-only {
+  filter: drop-shadow(0 4px 12px rgba(255, 255, 255, 0.2));
+}
+
+.sd-hud-shell.is-dragging .sd-mascot-dock,
+.sd-hud-shell.is-dragging .sd-hud-bar,
+.sd-hud-shell.is-dragging .sd-mascot-handle {
+  cursor: grabbing !important;
+}
+
+.sd-mascot-dock:hover {
+  transform: scale(1.06);
+  border-color: transparent;
+}
+
+.sd-mascot-badge-inner {
+  width: 78px;
+  height: 84px;
+  display: block;
+  pointer-events: none;
+}
+
+.sd-mascot-handle {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.sd-mascot-handle .sd-mascot-canvas {
+  width: 32px;
+  height: 32px;
+  pointer-events: none;
+}
+
 .sd-logo-mark {
   position: relative;
   width: 18px;
@@ -215,7 +269,7 @@
 
 .sd-hud-bar {
   height: 40px;
-  padding: 0 5px 0 12px;
+  padding: 0 5px 0 7px;
   border-radius: 999px;
   background: var(--bg-hud);
   backdrop-filter: blur(24px) saturate(150%);
@@ -224,8 +278,9 @@
   box-shadow: var(--shadow-hud), var(--specular-top);
   display: flex;
   align-items: center;
-  gap: 7px;
-  -webkit-app-region: drag;
+  gap: 6px;
+  cursor: grab;
+  -webkit-app-region: no-drag;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, border-radius 0.16s ease;
 }
 

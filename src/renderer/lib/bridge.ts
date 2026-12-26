@@ -679,6 +679,8 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
     setHudExpanded: async () => undefined,
     setHudHeight: async () => undefined,
     setHudInteractive: async () => undefined,
+    moveHudBy: async () => undefined,
+    resetHudPosition: async () => undefined,
     quitApp: async () => undefined,
     onSnapshot: (cb) => {
       snapListeners.add(cb);

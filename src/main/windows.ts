@@ -14,18 +14,66 @@ export function supportsPointerForwarding(): boolean {
   return process.platform === 'win32' || process.platform === 'darwin';
 }
 
-export function createHudWindow(excludeFromCapture: boolean): BrowserWindow {
+export function clampHudPosition(x: number, y: number, width: number, height: number): { x: number; y: number } {
+  const displays = screen.getAllDisplays();
+  if (displays.length === 0) return { x: Math.round(x), y: Math.round(y) };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const d of displays) {
+    const wa = d.workArea;
+    if (wa.x < minX) minX = wa.x;
+    if (wa.y < minY) minY = wa.y;
+    if (wa.x + wa.width > maxX) maxX = wa.x + wa.width;
+    if (wa.y + wa.height > maxY) maxY = wa.y + wa.height;
+  }
+  const safeX = Math.max(minX - Math.round(width * 0.35), Math.min(maxX - Math.round(width * 0.65), Math.round(x)));
+  const safeY = Math.max(minY, Math.min(maxY - Math.min(height, 64), Math.round(y)));
+  return { x: safeX, y: safeY };
+}
+
+export function getDefaultHudPosition(width: number): { x: number; y: number } {
   const primary = screen.getPrimaryDisplay().workArea;
+  return {
+    x: Math.round(primary.x + (primary.width - width) / 2),
+    y: primary.y + 12,
+  };
+}
+
+export function moveHudWindowBy(win: BrowserWindow, dx: number, dy: number): { x: number; y: number } {
+  const b = win.getBounds();
+  const next = clampHudPosition(b.x + dx, b.y + dy, b.width, b.height);
+  win.setBounds({ x: next.x, y: next.y, width: b.width, height: b.height }, false);
+  return next;
+}
+
+export function resetHudWindowPosition(win: BrowserWindow): { x: number; y: number } {
+  const b = win.getBounds();
+  const def = getDefaultHudPosition(b.width);
+  win.setBounds({ x: def.x, y: def.y, width: b.width, height: b.height }, false);
+  return def;
+}
+
+export function createHudWindow(
+  excludeFromCapture: boolean,
+  savedPos?: { x: number; y: number },
+): BrowserWindow {
   const width = 480;
   const height = 64;
+  const def = getDefaultHudPosition(width);
+  const pos =
+    savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.y)
+      ? clampHudPosition(savedPos.x, savedPos.y, width, height)
+      : def;
 
   const win = new BrowserWindow({
     width,
     height,
     minWidth: 1,
     minHeight: 1,
-    x: Math.round(primary.x + (primary.width - width) / 2),
-    y: primary.y + 12,
+    x: pos.x,
+    y: pos.y,
     frame: false,
     transparent: true,
     alwaysOnTop: true,

@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, HUD_WIDTH_PX } from '@shared/defaults';
 import { BUILTIN_MACROS } from '@shared/macros';
 import { filterSlashCommands } from '@shared/slash';
-import type { AccentPreset, ActionSpeed, HudAppearance, SessionSnapshot, ThemeMode } from '@shared/types';
+import type { AccentPreset, ActionSpeed, HudAppearance, MascotConfig, SessionSnapshot, ThemeMode } from '@shared/types';
 import {
   Activity,
   ArrowUp,
@@ -30,6 +30,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioEngine, speakTextFallback } from '../lib/audio';
 import { isElectronEnv, onPreviewAction, spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
+import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
 import { OverlayLayer } from '../overlay/OverlayLayer';
 import { StudioSandbox, type StudioState } from './StudioSandbox';
 
@@ -46,6 +47,8 @@ export function HudApp() {
   // Default to the sleek Skydive-style compact floating bar in BOTH Electron and preview!
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [previewOffset, setPreviewOffset] = useState({ x: 0, y: 0 });
   const [inputFocused, setInputFocused] = useState(false);
   const [previewHidden, setPreviewHidden] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('session');
@@ -56,6 +59,7 @@ export function HudApp() {
   const [theme, setTheme] = useState<ThemeMode>('system');
   const [accentPreset, setAccentPreset] = useState<AccentPreset>('monochrome');
   const [hudAppearance, setHudAppearance] = useState<HudAppearance>(DEFAULT_SETTINGS.hudAppearance!);
+  const [mascot, setMascot] = useState<MascotConfig>(DEFAULT_SETTINGS.mascot!);
 
   const [studio, setStudio] = useState<StudioState>({
     exposure: 100,
@@ -77,6 +81,7 @@ export function HudApp() {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragMovedRef = useRef(false);
   const lastEscRef = useRef(0);
   const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snapRef = useRef<SessionSnapshot | null>(null);
@@ -96,10 +101,12 @@ export function HudApp() {
       theme: ThemeMode;
       accentPreset?: AccentPreset;
       hudAppearance?: HudAppearance;
+      mascot?: MascotConfig;
     }) => {
       setTheme(s.theme);
       setAccentPreset(s.accentPreset ?? 'monochrome');
       if (s.hudAppearance) setHudAppearance(s.hudAppearance);
+      if (s.mascot) setMascot(s.mascot);
     };
     void spaceDive.getSnapshot().then(setSnap);
     void spaceDive.getSettings().then((s) => {
@@ -379,6 +386,54 @@ export function HudApp() {
     slashSuggestions.length === 0 &&
     (isBusy || isListening || (snap.statusLine !== 'Ready' && Boolean(snap.statusLine)));
 
+  const startHudDrag = (e: React.PointerEvent, allowOnInteractive = false) => {
+    if (e.button !== 0) return;
+    if (!allowOnInteractive) {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest('button, input, textarea, select, form a')) return;
+    }
+    const startX = e.screenX;
+    const startY = e.screenY;
+    let lastX = e.screenX;
+    let lastY = e.screenY;
+    let moved = false;
+    dragMovedRef.current = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.screenX - lastX;
+      const dy = ev.screenY - lastY;
+      lastX = ev.screenX;
+      lastY = ev.screenY;
+      if (!moved && Math.hypot(ev.screenX - startX, ev.screenY - startY) > 4) {
+        moved = true;
+        dragMovedRef.current = true;
+        setIsDragging(true);
+        if (isElectronEnv) void spaceDive.setHudInteractive(true);
+      }
+      if (moved && (dx !== 0 || dy !== 0)) {
+        if (isElectronEnv) {
+          void spaceDive.moveHudBy(dx, dy, false);
+        } else {
+          setPreviewOffset((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+        }
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setIsDragging(false);
+      if (moved && isElectronEnv) {
+        void spaceDive.moveHudBy(0, 0, true);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   const handleShellEnter = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     setHovered(true);
@@ -386,6 +441,7 @@ export function HudApp() {
   };
 
   const handleShellLeave = () => {
+    if (isDragging) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
       setHovered(false);
@@ -406,7 +462,7 @@ export function HudApp() {
   const shellContent = (
     <div
       ref={shellRef}
-      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'} ${barOpen ? 'bar-open' : 'bar-logo'} corner-${hudAppearance.corner}`}
+      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'} ${barOpen ? 'bar-open' : 'bar-logo'} ${isDragging ? 'is-dragging' : ''} corner-${hudAppearance.corner}`}
       style={{
         width: barOpen ? `${hudWidth}px` : 'auto',
         ['--bg-hud' as string]: hudBgStyle,
@@ -415,35 +471,39 @@ export function HudApp() {
       onMouseLeave={handleShellLeave}
     >
       {!barOpen ? (
-        /* Skydive-style resting SpaceDive logo badge — hover to reveal chatbar */
+        /* Skydive-style resting Flame Skull mascot — drag anywhere, hover to expand chatbar */
         <button
           type="button"
-          className={`sd-logo-dock state-${snap.state}`}
+          className={`sd-logo-dock sd-mascot-dock state-${snap.state} ${mascot.flameOff ? 'core-only' : ''}`}
+          onPointerDown={(e) => startHudDrag(e, true)}
           onClick={() => {
+            if (dragMovedRef.current) {
+              dragMovedRef.current = false;
+              return;
+            }
             setHovered(true);
             setTimeout(() => inputRef.current?.focus(), 40);
           }}
           onFocus={() => setHovered(true)}
-          title={`SpaceDive — ${snap.statusLine} (hover to type · Ctrl/Cmd+Shift+H to hide)`}
-          aria-label="Hover or click to expand SpaceDive chatbar"
+          title={`SpaceDive — ${snap.statusLine} (drag to move · hover to type · Ctrl/Cmd+Shift+H to hide)`}
+          aria-label="SpaceDive mascot — drag to move, hover or click to expand chatbar"
         >
-          <span className="sd-logo-mark" aria-hidden="true">
-            <span className="sd-logo-ring" />
-            <span className="sd-logo-core" />
+          <span className="sd-mascot-badge-inner" aria-hidden="true">
+            <FlameSkullCanvas config={mascot} variant="badge" activeState={snap.state} />
           </span>
           {isBusy && <span className="sd-logo-live-dot" aria-hidden="true" />}
         </button>
       ) : (
-        /* Ultra-slim minimalist floating command bar — extras live inside expanded drawer */
-        <div className="sd-hud-bar">
+        /* Ultra-slim minimalist floating command bar — drag from mascot or bar surface */
+        <div className="sd-hud-bar" onPointerDown={(e) => startHudDrag(e, false)}>
           <div
-            className={`sd-orb state-${snap.state}`}
-            title={`SpaceDive — ${snap.statusLine}`}
+            className={`sd-mascot-handle state-${snap.state}`}
+            onPointerDown={(e) => startHudDrag(e, true)}
+            title={`SpaceDive — ${snap.statusLine} (drag to move anywhere)`}
             role="status"
             aria-label={`SpaceDive status: ${snap.statusLine}`}
           >
-            <span className="sd-orb-ring" />
-            <span className="sd-orb-core" />
+            <FlameSkullCanvas config={mascot} variant="avatar" activeState={snap.state} />
           </div>
 
           {snap.inputMode === 'voice' && !snap.muted ? (
@@ -962,7 +1022,12 @@ export function HudApp() {
     <div className="sd-studio-stage">
       <div className="sd-ambient-glow" aria-hidden="true" />
 
-      <div className="sd-preview-hud-anchor">{shellContent}</div>
+      <div
+        className="sd-preview-hud-anchor"
+        style={{ transform: `translate(calc(-50% + ${previewOffset.x}px), ${previewOffset.y}px)` }}
+      >
+        {shellContent}
+      </div>
 
       <div className="sd-studio-main">
         <StudioSandbox

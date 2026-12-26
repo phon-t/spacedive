@@ -325,6 +325,14 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
     corner: 'pill',
     autoCollapse: true,
   },
+  mascot: {
+    palette: 'crimson',
+    hue: 352,
+    intensity: 1.0,
+    eyeStyle: 'oval',
+    flameOff: false,
+    paused: false,
+  },
 };
 
 export const CURSOR_SIZE_PX = {

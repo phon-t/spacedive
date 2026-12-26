@@ -1,6 +1,11 @@
 appId: dev.spacedive.desktop
 productName: SpaceDive
 copyright: Copyright © 2026 SpaceDive Contributors
+# Windows taskbar/Task Manager show the exe FileDescription, which electron-builder
+# stamps from package.json description (the pitch line) unless pinned here.
+extraMetadata:
+  description: SpaceDive
+  productName: SpaceDive
 
 directories:
   output: release

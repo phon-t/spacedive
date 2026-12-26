@@ -128,6 +128,7 @@ export class SpaceDiveStore {
           privacy: { ...DEFAULT_SETTINGS.privacy, ...(raw.settings.privacy ?? {}) },
           cursorStyle: { ...DEFAULT_SETTINGS.cursorStyle!, ...(raw.settings.cursorStyle ?? {}) },
           hudAppearance: { ...DEFAULT_SETTINGS.hudAppearance!, ...(raw.settings.hudAppearance ?? {}) },
+          mascot: { ...DEFAULT_SETTINGS.mascot!, ...(raw.settings.mascot ?? {}) },
           accentPreset: raw.settings.accentPreset ?? DEFAULT_SETTINGS.accentPreset,
           // Existing users upgrading from earlier versions skip the first-run wizard automatically.
           onboardingComplete: raw.settings.onboardingComplete ?? true,
@@ -247,6 +248,9 @@ export class SpaceDiveStore {
       hudAppearance: patch.hudAppearance
         ? { ...DEFAULT_SETTINGS.hudAppearance!, ...this.settings.hudAppearance, ...patch.hudAppearance }
         : this.settings.hudAppearance,
+      mascot: patch.mascot
+        ? { ...DEFAULT_SETTINGS.mascot!, ...this.settings.mascot, ...patch.mascot }
+        : this.settings.mascot,
     };
     this.save();
     return this.getSettings();

@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, screen, shell, Tray } from 'electron';
+import { join } from 'node:path';
 import type {
   ActionSpeed,
   ConfirmDecision,
@@ -18,13 +19,24 @@ import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
 import { createTrayIcon } from './tray-icon';
 import {
+  clampHudPosition,
   createHudWindow,
   createOverlayWindow,
   createSettingsWindow,
+  moveHudWindowBy,
+  resetHudWindowPosition,
   resizeHudHeight,
   supportsPointerForwarding,
   syncOverlayBounds,
 } from './windows';
+
+// Show "SpaceDive" (not the package description) in taskbar / Alt-Tab / Task Manager.
+app.setName('SpaceDive');
+// Keep the pre-rename userData folder so existing settings/keys are not orphaned.
+app.setPath('userData', join(app.getPath('appData'), 'spacedive'));
+if (process.platform === 'win32') {
+  app.setAppUserModelId('dev.spacedive.desktop');
+}
 
 let hudWin: BrowserWindow | null = null;
 let overlayWin: BrowserWindow | null = null;
@@ -176,20 +188,29 @@ if (!singleLock) {
     const s = store.getSettings();
     overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture, s.preferredDisplayId);
     overlayWin.on('closed', () => { overlayWin = null; });
-    hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture);
+    hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture, s.hudPosition);
 
     // Recreate the HUD if needed so tray/hotkey/second-instance never touch a destroyed window.
     const ensureHud = (): BrowserWindow => {
       if (!alive(hudWin)) {
-        hudWin = createHudWindow(store.getSettings().privacy.excludeOverlayFromCapture);
+        const cur = store.getSettings();
+        hudWin = createHudWindow(cur.privacy.excludeOverlayFromCapture, cur.hudPosition);
         attachHudLifecycle(hudWin);
       }
       return hudWin;
     };
 
-    // Keep overlay synced to display geometry changes & hotplugging.
+    // Keep overlay synced & HUD clamped safely when displays change or unplug.
     const resyncOverlay = () => {
       syncOverlayBounds(overlayWin, store.getSettings().preferredDisplayId);
+      if (alive(hudWin)) {
+        const b = hudWin.getBounds();
+        const safe = clampHudPosition(b.x, b.y, b.width, b.height);
+        if (safe.x !== b.x || safe.y !== b.y) {
+          hudWin.setBounds({ x: safe.x, y: safe.y, width: b.width, height: b.height }, false);
+          store.updateSettings({ hudPosition: safe });
+        }
+      }
       executor.resetCursorBaseline();
     };
     screen.on('display-metrics-changed', resyncOverlay);
@@ -220,6 +241,16 @@ if (!singleLock) {
             label: visible ? 'Hide Chatbar' : 'Show Chatbar',
             sublabel: niceAccel,
             click: toggleHudVisibility,
+          },
+          {
+            label: 'Reset Bar Position',
+            click: () => {
+              const hud = ensureHud();
+              resetHudWindowPosition(hud);
+              store.updateSettings({ hudPosition: undefined });
+              hud.show();
+              hud.focus();
+            },
           },
           { label: 'Settings…', click: openSettings },
           { type: 'separator' },
@@ -351,7 +382,7 @@ if (!singleLock) {
     });
     ipcMain.handle('sd:set-hud-expanded', (_e, expanded: boolean) => {
       if (alive(hudWin)) {
-        resizeHudHeight(hudWin, expanded ? 480 : 68);
+        resizeHudHeight(hudWin, expanded ? 480 : 104);
         if (!expanded && supportsPointerForwarding()) {
           hudWin.setIgnoreMouseEvents(false);
         }
@@ -365,6 +396,19 @@ if (!singleLock) {
       if (alive(hudWin) && supportsPointerForwarding()) {
         hudWin.setIgnoreMouseEvents(!interactive, { forward: true });
       }
+    });
+    ipcMain.handle('sd:move-hud-by', (_e, dx: number, dy: number, commit?: boolean) => {
+      if (!alive(hudWin)) return;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+      const next = moveHudWindowBy(hudWin, dx, dy);
+      if (commit) {
+        store.updateSettings({ hudPosition: next });
+      }
+    });
+    ipcMain.handle('sd:reset-hud-position', () => {
+      if (!alive(hudWin)) return;
+      resetHudWindowPosition(hudWin);
+      store.updateSettings({ hudPosition: undefined });
     });
     ipcMain.handle('sd:quit-app', () => {
       isQuitting = true;

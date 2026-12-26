@@ -20,6 +20,7 @@ import type {
   HudAppearance,
   HudCornerStyle,
   HudWidthPreset,
+  MascotConfig,
   MemoryItem,
   ModelSpeed,
   PermissionStatus,
@@ -36,6 +37,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Flame,
   Gauge,
   KeyRound,
   Lock,
@@ -48,12 +50,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
+import { MascotCustomizer } from '../components/MascotCustomizer';
 import { spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
 import { CursorPreviewPad } from '../overlay/VirtualCursor';
 import { OnboardingWizard } from './OnboardingWizard';
 
-type TabId = 'providers' | 'appearance' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
+type TabId = 'providers' | 'mascot' | 'appearance' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
 
 const CURSOR_SHAPES: Array<{ id: CursorShape; label: string }> = [
   { id: 'skydive', label: 'Skydive' },
@@ -100,7 +104,7 @@ export function SettingsApp() {
     const initialTab = params.get('tab') as TabId | null;
     if (
       initialTab &&
-      ['providers', 'appearance', 'workflows', 'speed', 'safety', 'instructions', 'privacy'].includes(initialTab)
+      ['providers', 'mascot', 'appearance', 'workflows', 'speed', 'safety', 'instructions', 'privacy'].includes(initialTab)
     ) {
       setTab(initialTab);
     }
@@ -222,6 +226,7 @@ export function SettingsApp() {
 
   const cursorStyle: CursorStyle = settings.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!;
   const hudAppearance: HudAppearance = settings.hudAppearance ?? DEFAULT_SETTINGS.hudAppearance!;
+  const mascot: MascotConfig = settings.mascot ?? DEFAULT_SETTINGS.mascot!;
 
   const patchCursor = (patch: Partial<CursorStyle>, debounce = false) => {
     const nextCursor = { ...cursorStyle, ...patch };
@@ -233,6 +238,12 @@ export function SettingsApp() {
     const nextHud = { ...hudAppearance, ...patch };
     if (debounce) commitDebounced({ hudAppearance: nextHud }, 'Updated bar');
     else void commit({ hudAppearance: nextHud }, 'Updated bar');
+  };
+
+  const patchMascot = (patch: Partial<MascotConfig>, debounce = false) => {
+    const nextMascot = { ...mascot, ...patch };
+    if (debounce) commitDebounced({ mascot: nextMascot }, 'Updated mascot');
+    else void commit({ mascot: nextMascot }, 'Updated mascot');
   };
 
   if (showWizard) {
@@ -252,6 +263,7 @@ export function SettingsApp() {
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'providers', label: 'Providers', icon: <KeyRound size={14} strokeWidth={1.75} /> },
+    { id: 'mascot', label: 'Mascot', icon: <Flame size={14} strokeWidth={1.75} /> },
     { id: 'appearance', label: 'Appearance & Cursor', icon: <SlidersHorizontal size={14} strokeWidth={1.75} /> },
     { id: 'workflows', label: 'Workflows', icon: <Command size={14} strokeWidth={1.75} /> },
     { id: 'speed', label: 'Speed & Replies', icon: <Gauge size={14} strokeWidth={1.75} /> },
@@ -271,7 +283,9 @@ export function SettingsApp() {
     <div className="st-layout">
       <aside className="st-sidebar">
         <div className="st-brand">
-          <div className="st-brand-mark" />
+          <div className="st-brand-mascot" aria-hidden="true">
+            <FlameSkullCanvas config={mascot} variant="avatar" />
+          </div>
           <div className="st-brand-title">SpaceDive</div>
         </div>
 
@@ -658,6 +672,27 @@ export function SettingsApp() {
           </section>
         )}
 
+        {/* MASCOT CUSTOMIZATION TAB */}
+        {tab === 'mascot' && (
+          <section className="st-section">
+            <header className="st-head">
+              <div>
+                <h1>Flame Skull Mascot</h1>
+                <p>Customize the animated SpaceDive mascot shown on your floating bar, drag handle, and sidebar. Click the stage to flare.</p>
+              </div>
+              <button
+                type="button"
+                className="st-btn ghost"
+                onClick={() => patchMascot(DEFAULT_SETTINGS.mascot!)}
+              >
+                <RotateCcw size={13} strokeWidth={1.75} /> Reset default
+              </button>
+            </header>
+
+            <MascotCustomizer config={mascot} onChange={patchMascot} />
+          </section>
+        )}
+
         {/* APPEARANCE & VIRTUAL CURSOR TAB */}
         {tab === 'appearance' && (
           <section className="st-section">
@@ -878,8 +913,24 @@ export function SettingsApp() {
                     checked={hudAppearance.autoCollapse !== false}
                     onChange={(e) => patchHud({ autoCollapse: e.target.checked })}
                   />
-                  <span>Auto-collapse to SpaceDive logo (hover logo to expand chatbar; live steps appear underneath)</span>
+                  <span>Auto-collapse to Flame Skull mascot (hover mascot to expand chatbar; drag anytime to move)</span>
                 </label>
+
+                <div className="st-field full" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <button
+                    type="button"
+                    className="st-btn ghost"
+                    onClick={() => {
+                      void spaceDive.resetHudPosition();
+                      flashSaved('Position reset');
+                    }}
+                  >
+                    <RotateCcw size={12} strokeWidth={1.75} /> Reset bar position
+                  </button>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Drag the floating mascot or empty chatbar space to move it anywhere on screen.
+                  </span>
+                </div>
               </div>
             </div>
 
