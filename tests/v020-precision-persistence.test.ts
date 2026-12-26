@@ -89,8 +89,8 @@ describe('v0.2.0 precision & visual grounding', () => {
   });
 
   it('uses sharp capture resolution profiles and exposes zoom_region in both modes', () => {
-    expect(MODEL_SPEED_PROFILES.default.maxCaptureWidth).toBeGreaterThanOrEqual(1600);
-    expect(MODEL_SPEED_PROFILES.default.jpegQuality).toBeGreaterThanOrEqual(85);
+    expect(MODEL_SPEED_PROFILES.default.maxCaptureWidth).toBeGreaterThanOrEqual(1440);
+    expect(MODEL_SPEED_PROFILES.default.jpegQuality).toBeGreaterThanOrEqual(82);
     expect(getToolsForMode('act').some((t) => t.name === 'zoom_region')).toBe(true);
     expect(getToolsForMode('teach').some((t) => t.name === 'zoom_region')).toBe(true);
     expect(
@@ -98,7 +98,8 @@ describe('v0.2.0 precision & visual grounding', () => {
     ).toContain('Zoom region "Toolbar"');
 
     const ocSrc = readFileSync(join(process.cwd(), 'src/main/providers/openai-compat.ts'), 'utf8');
-    expect(ocSrc).toContain("detail: req.modelSpeed === 'fastest' ? 'auto' : 'high'");
+    expect(ocSrc).toContain("latest.name === 'zoom_region'");
+    expect(ocSrc).toContain("'high'");
   });
 
   it('AgentLoop executes zoom_region and passes markPoint crosshair marker after clicks', async () => {

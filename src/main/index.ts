@@ -19,7 +19,6 @@ import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
 import { createTrayIcon } from './tray-icon';
 import {
-
   clampHudPosition,
   createHudWindow,
   createOverlayWindow,
@@ -38,7 +37,6 @@ app.setPath('userData', join(app.getPath('appData'), 'spacedive'));
 if (process.platform === 'win32') {
   app.setAppUserModelId('dev.spacedive.desktop');
 }
-
 
 let hudWin: BrowserWindow | null = null;
 let overlayWin: BrowserWindow | null = null;
@@ -445,6 +443,7 @@ if (!singleLock) {
       hotkeys.unregisterAll();
       if (tray && !tray.isDestroyed()) tray.destroy();
       tray = null;
+      executor.dispose();
       void loop.stopSession('App quitting');
     });
 

@@ -169,11 +169,11 @@ export async function captureZoomRegion(opts: {
   const raw = Buffer.from(cropped.toBitmap());
   overlayCoordinateGridBGRA(raw, cSize.width, cSize.height, opts.region);
   const annotated = nativeImage.createFromBitmap(raw, { width: cSize.width, height: cSize.height });
-  const png = annotated.toPNG();
+  const jpeg = annotated.toJPEG(92);
 
   return {
-    base64: png.toString('base64'),
-    mimeType: 'image/png',
+    base64: jpeg.toString('base64'),
+    mimeType: 'image/jpeg',
     width: cSize.width,
     height: cSize.height,
     displayId: display.id,

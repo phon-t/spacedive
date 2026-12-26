@@ -101,12 +101,24 @@ export class GeminiAdapter implements TurnModelAdapter {
 
     const base = normalizeGeminiRestBase(this.profile.baseUrl);
     const url = joinUrl(base, `/models/${encodeURIComponent(model)}:generateContent`);
+    const generationConfig: Record<string, unknown> = {
+      maxOutputTokens: req.modelSpeed === 'fastest'
+        ? Math.max(640, speedProfile.maxTokens)
+        : Math.max(1024, speedProfile.maxTokens),
+      temperature: 0.1,
+    };
+    if (/gemini-2\.5|gemini-2\./i.test(model) && req.modelSpeed === 'fastest') {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (/gemini-(3|4)/i.test(model)) {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: req.modelSpeed === 'fastest' ? 'LOW' : 'LOW',
+      };
+    }
+
     const body: Record<string, unknown> = {
       systemInstruction: { parts: [{ text: req.systemPrompt }] },
       contents,
-      generationConfig: {
-        maxOutputTokens: Math.max(2048, speedProfile.maxTokens),
-      },
+      generationConfig,
     };
     if (req.tools.length > 0) {
       body.tools = [{ functionDeclarations: toGeminiFunctionDeclarations(req.tools) }];

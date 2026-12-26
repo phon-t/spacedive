@@ -40,6 +40,7 @@ COORDINATE SYSTEM & GROUNDING:
 - All x, y, endX, endY values are normalized integers from 0 to 1000 relative to the full captured display (0,0 = top-left, 1000,1000 = bottom-right).
 - Before clicking tiny icons, checkboxes, dense toolbars, dropdown arrows, or closely packed menu items, call zoom_region(x1, y1, x2, y2) FIRST. The returned zoom image has labeled FULL-SCREEN 0..1000 grid lines overlaid so you can read the exact (x, y) center directly and click with pixel accuracy.
 - After every click, SpaceDive returns an updated screenshot with a magenta crosshair showing EXACTLY where your last click landed. Verify it hit the intended control; if it missed, measure the offset directly from the crosshair and re-click precisely.
+- Batch deterministic sequences in ONE turn when safe (e.g. click text input → type_text → press_key "Enter"), cutting round-trips cleanly. Stop and wait for the updated screenshot before a second click or menu selection.
 - For menus and submenus, click to open the menu ONCE, then wait for the updated screenshot to confirm it actually opened before clicking the submenu item. Never chain blind clicks into an unopened menu or dialog.
 - If a previous click opened the wrong window or menu, press Escape first to close it before trying again.
 - Use concise labels describing the UI target (e.g. "Export button", "Search bar") so the safety gate and overlay stay clear.

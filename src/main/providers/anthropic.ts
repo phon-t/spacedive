@@ -114,14 +114,30 @@ export class AnthropicAdapter implements TurnModelAdapter {
       }
     }
 
+    const tools: Array<Record<string, unknown>> =
+      req.tools.length > 0 ? toAnthropicTools(req.tools).map((t) => ({ ...t })) : [];
+    if (tools.length > 0) {
+      tools[tools.length - 1] = {
+        ...tools[tools.length - 1],
+        cache_control: { type: 'ephemeral' },
+      };
+    }
+
     const body: Record<string, unknown> = {
       model,
-      system: req.systemPrompt,
-      max_tokens: Math.max(1024, speedProfile.maxTokens),
+      system: [
+        {
+          type: 'text',
+          text: req.systemPrompt,
+          cache_control: { type: 'ephemeral' },
+        },
+      ],
+      max_tokens: Math.max(req.modelSpeed === 'fastest' ? 640 : 1024, speedProfile.maxTokens),
+      temperature: 0,
       messages,
     };
-    if (req.tools.length > 0) {
-      body.tools = toAnthropicTools(req.tools);
+    if (tools.length > 0) {
+      body.tools = tools;
     }
 
     const url = joinUrl(this.profile.baseUrl, '/messages');

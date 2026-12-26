@@ -1,9 +1,6 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { ComputerAction, DisplayInfo } from '../../shared/types';
 import { checkAborted, normToPhysicalPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
-
-const execFileAsync = promisify(execFile);
 
 function escapeSendKeys(text: string): string {
   return text.replace(/[+^%~(){}[\]]/g, '{$&}').replace(/\r?\n/g, '{ENTER}').replace(/\t/g, '{TAB}');
@@ -24,20 +21,7 @@ function mapKeyToSendKeys(key: string): string {
   return map[lower] ?? escapeSendKeys(key);
 }
 
-/**
- * Windows input driver using PowerShell + user32.dll with SetProcessDPIAware()
- * so coordinates match scaled (125%/150%/200%) displays 1:1.
- * Fixes cmd/meta/win hotkey handling (real LWin VK 0x5B instead of Ctrl).
- */
-export class WindowsInputDriver implements InputDriver {
-  readonly name = 'windows-user32-dpi-aware';
-
-  async isAvailable(): Promise<boolean> {
-    return process.platform === 'win32';
-  }
-
-  private async runPs(script: string, signal?: AbortSignal): Promise<void> {
-    const wrapped = `
+const PS_BOOTSTRAP = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -50,13 +34,153 @@ public class SDInput {
 "@ -ErrorAction SilentlyContinue
 [SDInput]::SetProcessDPIAware() | Out-Null
 Add-Type -AssemblyName System.Windows.Forms
-${script}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::WriteLine('__SD_READY__')
 `;
-    await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', wrapped],
-      { timeout: 12000, signal },
-    );
+
+/**
+ * Windows input driver using a lazy PERSISTENT PowerShell worker + user32.dll (DPI-aware).
+ * Compiles SDInput & loads System.Windows.Forms ONCE per session instead of spawning a new
+ * PowerShell + csc.exe compiler on every single click/key/move (~500-1800ms -> ~15-30ms).
+ */
+export class WindowsInputDriver implements InputDriver {
+  readonly name = 'windows-user32-persistent';
+  private worker: ChildProcessWithoutNullStreams | null = null;
+  private workerReady = false;
+  private stdoutBuf = '';
+  private queue: Promise<void> = Promise.resolve();
+  private seq = 0;
+
+  async isAvailable(): Promise<boolean> {
+    return process.platform === 'win32';
+  }
+
+  private killWorker(): void {
+    if (this.worker) {
+      try {
+        this.worker.kill();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.worker = null;
+    this.workerReady = false;
+    this.stdoutBuf = '';
+  }
+
+  private ensureWorker(): Promise<ChildProcessWithoutNullStreams> {
+    if (this.worker && !this.worker.killed && this.worker.exitCode === null && this.workerReady) {
+      return Promise.resolve(this.worker);
+    }
+    this.killWorker();
+
+    return new Promise((resolve, reject) => {
+      const proc = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
+        { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+      );
+      this.worker = proc;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.killWorker();
+          reject(new Error('Windows input worker startup timed out.'));
+        }
+      }, 15_000);
+
+      const onData = (chunk: Buffer) => {
+        this.stdoutBuf += chunk.toString('utf8');
+        if (!settled && this.stdoutBuf.includes('__SD_READY__')) {
+          settled = true;
+          clearTimeout(timer);
+          this.workerReady = true;
+          this.stdoutBuf = this.stdoutBuf.slice(this.stdoutBuf.indexOf('__SD_READY__') + '__SD_READY__'.length);
+          proc.stdout.off('data', onData);
+          resolve(proc);
+        }
+      };
+      proc.stdout.on('data', onData);
+      proc.once('error', (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this.killWorker();
+          reject(err);
+        }
+      });
+      proc.once('exit', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          this.killWorker();
+          reject(new Error('Windows input worker exited during startup.'));
+        } else {
+          this.worker = null;
+          this.workerReady = false;
+        }
+      });
+
+      proc.stdin.write(`${PS_BOOTSTRAP}\n`);
+    });
+  }
+
+  private runPs(script: string, signal?: AbortSignal): Promise<void> {
+    const task = this.queue.then(async () => {
+      checkAborted(signal ?? new AbortController().signal);
+      const proc = await this.ensureWorker();
+      const token = `__SD_DONE_${++this.seq}__`;
+      const errToken = `__SD_ERR_${this.seq}__`;
+      const encoded = Buffer.from(script, 'utf8').toString('base64');
+
+      await new Promise<void>((resolve, reject) => {
+        let localBuf = '';
+        let done = false;
+        const finish = (err?: Error) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timeout);
+          proc.stdout.off('data', onData);
+          proc.off('exit', onExit);
+          signal?.removeEventListener('abort', onAbort);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onData = (chunk: Buffer) => {
+          localBuf += chunk.toString('utf8');
+          if (localBuf.includes(errToken)) {
+            finish(new Error('Windows input action failed.'));
+          } else if (localBuf.includes(token)) {
+            finish();
+          }
+        };
+        const onExit = () => finish(new Error('Windows input worker exited unexpectedly.'));
+        const onAbort = () => {
+          this.killWorker();
+          finish(new Error('Aborted'));
+        };
+        const timeout = setTimeout(() => {
+          this.killWorker();
+          finish(new Error('Windows input action timed out.'));
+        }, 12_000);
+
+        proc.stdout.on('data', onData);
+        proc.once('exit', onExit);
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        const cmd = `try { $s = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); Invoke-Expression $s; [Console]::WriteLine('${token}') } catch { [Console]::WriteLine('${errToken}') }\n`;
+        proc.stdin.write(cmd);
+      });
+    });
+
+    // Keep queue alive even after a failed action
+    this.queue = task.catch(() => {});
+    return task;
+  }
+
+  dispose(): void {
+    this.killWorker();
   }
 
   async execute(action: ComputerAction, display: DisplayInfo, opts: ExecuteOptions): Promise<void> {

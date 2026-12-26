@@ -50,6 +50,27 @@ function isMistral(baseUrl: string): boolean {
   return /api\.mistral\.ai/i.test(baseUrl);
 }
 
+interface ParamCompatFlags {
+  preferCompletionTokens?: boolean;
+  avoidMaxTokens?: boolean;
+  avoidCompletionTokens?: boolean;
+  avoidTemperature?: boolean;
+  avoidReasoningEffort?: boolean;
+  avoidThinking?: boolean;
+  avoidToolChoice?: boolean;
+}
+
+const paramCompatCache = new Map<string, ParamCompatFlags>();
+
+function getParamCompat(key: string): ParamCompatFlags {
+  let entry = paramCompatCache.get(key);
+  if (!entry) {
+    entry = {};
+    paramCompatCache.set(key, entry);
+  }
+  return entry;
+}
+
 export class OpenAICompatibleAdapter implements TurnModelAdapter {
   constructor(readonly profile: ProviderProfile) {}
 
@@ -84,7 +105,7 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
             type: 'image_url',
             image_url: {
               url: `data:${msg.image.mimeType};base64,${msg.image.base64}`,
-              detail: req.modelSpeed === 'fastest' ? 'auto' : 'high',
+              detail: req.modelSpeed === 'fastest' ? 'low' : 'auto',
             },
           });
           messages.push({ role: 'user', content });
@@ -134,6 +155,12 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         }
         if (deferredImages.length > 0) {
           const latest = deferredImages[deferredImages.length - 1];
+          const detail =
+            latest.name === 'zoom_region'
+              ? 'high'
+              : req.modelSpeed === 'fastest'
+                ? 'low'
+                : 'auto';
           messages.push({
             role: 'user',
             content: [
@@ -142,7 +169,7 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
                 type: 'image_url',
                 image_url: {
                   url: `data:${latest.mime};base64,${latest.base64}`,
-                  detail: req.modelSpeed === 'fastest' ? 'auto' : 'high',
+                  detail,
                 },
               },
             ],
@@ -151,32 +178,45 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
       }
     }
 
-    const useModernTokens = usesModernCompletionTokens(this.profile.baseUrl, model);
+    const cacheKey = `${this.profile.baseUrl.replace(/\/+$/, '').toLowerCase()}::${model.toLowerCase()}`;
+    const compat = getParamCompat(cacheKey);
+    const useModernTokens = compat.preferCompletionTokens || usesModernCompletionTokens(this.profile.baseUrl, model);
     const reasoning = isReasoningModel(model);
-    const maxBudget = reasoning ? Math.max(2048, speedProfile.maxTokens * 2) : speedProfile.maxTokens;
+    const maxBudget = reasoning ? Math.max(1600, speedProfile.maxTokens * 2) : speedProfile.maxTokens;
 
     const body: Record<string, unknown> = {
       model,
       messages,
     };
 
-    if (useModernTokens) {
+    if (useModernTokens && !compat.avoidCompletionTokens) {
       body.max_completion_tokens = maxBudget;
-    } else {
+    } else if (!compat.avoidMaxTokens) {
       body.max_tokens = maxBudget;
     }
 
     if (reasoning) {
-      if (/api\.openai\.com/i.test(this.profile.baseUrl)) {
+      if (!compat.avoidReasoningEffort) {
         body.reasoning_effort = speedProfile.reasoningEffort;
       }
     } else {
-      body.temperature = 0.2;
+      if (!compat.avoidTemperature) {
+        body.temperature = 0;
+      }
+      if (
+        req.modelSpeed === 'fastest' &&
+        !compat.avoidThinking &&
+        /deepseek|qwen|ollama|11434/i.test(`${this.profile.baseUrl} ${model}`)
+      ) {
+        body.thinking = { type: 'disabled' };
+      }
     }
 
     if (req.tools.length > 0) {
       body.tools = toOpenAITools(req.tools);
-      body.tool_choice = 'auto';
+      if (!compat.avoidToolChoice) {
+        body.tool_choice = 'auto';
+      }
     }
 
     const url = joinUrl(this.profile.baseUrl, '/chat/completions');
@@ -190,29 +230,41 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         signal: timeout.signal,
       });
 
-      // Automatic compatibility retry for unsupported parameter names (max_tokens / temperature / reasoning_effort).
+      // Automatic compatibility retry + per-model caching so unsupported params
+      // never cause a wasted double round-trip on subsequent turns.
       if (res.status === 400) {
         const errBody = await res.text().catch(() => '');
         let patched = false;
         if (/max_tokens/i.test(errBody) && 'max_tokens' in body) {
           body.max_completion_tokens = body.max_tokens;
           delete body.max_tokens;
+          compat.preferCompletionTokens = true;
+          compat.avoidMaxTokens = true;
           patched = true;
         } else if (/max_completion_tokens/i.test(errBody) && 'max_completion_tokens' in body) {
           body.max_tokens = body.max_completion_tokens;
           delete body.max_completion_tokens;
+          compat.avoidCompletionTokens = true;
           patched = true;
         }
         if (/temperature/i.test(errBody) && 'temperature' in body) {
           delete body.temperature;
+          compat.avoidTemperature = true;
           patched = true;
         }
         if (/reasoning_effort/i.test(errBody) && 'reasoning_effort' in body) {
           delete body.reasoning_effort;
+          compat.avoidReasoningEffort = true;
+          patched = true;
+        }
+        if (/thinking/i.test(errBody) && 'thinking' in body) {
+          delete body.thinking;
+          compat.avoidThinking = true;
           patched = true;
         }
         if (/tool_choice/i.test(errBody) && 'tool_choice' in body) {
           delete body.tool_choice;
+          compat.avoidToolChoice = true;
           patched = true;
         }
         if (patched) {

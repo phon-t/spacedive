@@ -60,6 +60,16 @@ export class ActionExecutor {
     this.driftStrikeCount = 0;
   }
 
+  dispose(): void {
+    if (this.hideCursorTimer) {
+      clearTimeout(this.hideCursorTimer);
+      this.hideCursorTimer = undefined;
+    }
+    if ('dispose' in this.nativeDriver && typeof this.nativeDriver.dispose === 'function') {
+      (this.nativeDriver as { dispose: () => void }).dispose();
+    }
+  }
+
   private scheduleCursorHide(): void {
     if (this.hideCursorTimer) clearTimeout(this.hideCursorTimer);
     this.hideCursorTimer = setTimeout(() => {

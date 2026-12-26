@@ -356,6 +356,12 @@ export interface SessionSnapshot {
   stepCount: number;
   elapsedSec: number;
   lastLatencyMs?: number;
+  lastTimings?: {
+    captureMs: number;
+    modelMs: number;
+    actionMs: number;
+    totalMs: number;
+  };
   estimatedCostUsd?: number;
   costKnown?: boolean;
   costIsFree?: boolean;

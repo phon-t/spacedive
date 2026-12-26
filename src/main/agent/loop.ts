@@ -49,6 +49,7 @@ import {
 import type { RealtimeSession } from '../providers/realtime';
 import { FrameDiffDetector } from './frame-diff';
 import { normalizeZoomRegion, type ZoomRegion1000 } from './grounding';
+import { parseInstantCommand } from './instant';
 import { buildSystemPrompt } from './prompt';
 
 export interface AgentLoopDeps {
@@ -88,6 +89,13 @@ export class AgentLoop {
   private stepCount = 0;
   private sessionStartedAt = 0;
   private lastLatencyMs?: number;
+  private lastTimings?: {
+    captureMs: number;
+    modelMs: number;
+    actionMs: number;
+    totalMs: number;
+  };
+  private framePumpInFlight = false;
   private estimatedCostUsd = 0;
   private costKnown = false;
   private costIsFree = false;
@@ -222,6 +230,7 @@ export class AgentLoop {
       overlayStyle: { ...settings.overlayStyle },
       cursorStyle: settings.cursorStyle ? { ...settings.cursorStyle } : undefined,
       lastError: this.lastError,
+      lastTimings: this.lastTimings ? { ...this.lastTimings } : undefined,
       failedHotkeys: this.failedHotkeys.length > 0 ? [...this.failedHotkeys] : undefined,
       pendingConfirmation: this.pendingConfirmation
         ? { ...this.pendingConfirmation }
@@ -254,9 +263,11 @@ export class AgentLoop {
     }, 250);
   }
 
-  private emit(): void {
+  private emit(persist = true): void {
     this.deps.onSnapshot(this.getSnapshot());
-    this.schedulePersist();
+    if (persist) {
+      this.schedulePersist();
+    }
   }
 
   private addTranscript(
@@ -279,19 +290,21 @@ export class AgentLoop {
   }
 
   private pruneHistory(): void {
-    // Keep only the latest 2 screenshots in RAM for privacy and low memory usage.
+    // Keep only 1 live screenshot in fastest mode (matches DeskDive/freefall/localdive)
+    // and 2 in default mode for visual comparison & grounding accuracy.
+    const maxImages = this.deps.getSettings().modelSpeed === 'fastest' ? 1 : 2;
     let seen = 0;
     for (let i = this.messages.length - 1; i >= 0; i--) {
       const m = this.messages[i];
       if (m.image) {
         seen++;
-        if (seen > 2) m.image = undefined;
+        if (seen > maxImages) m.image = undefined;
       }
       if (m.toolResults) {
         for (const tr of m.toolResults) {
           if (tr.imageBase64) {
             seen++;
-            if (seen > 2) {
+            if (seen > maxImages) {
               tr.imageBase64 = undefined;
               tr.imageMime = undefined;
             }
@@ -481,7 +494,8 @@ export class AgentLoop {
     const settings = this.deps.getSettings();
     const interval = MODEL_SPEED_PROFILES[settings.modelSpeed].frameIntervalMs;
     this.frameTimer = setInterval(async () => {
-      if (!this.realtime || this.state === 'idle' || this.state === 'paused') return;
+      if (this.framePumpInFlight || !this.realtime || this.state === 'idle' || this.state === 'paused') return;
+      this.framePumpInFlight = true;
       try {
         const s = this.deps.getSettings();
         const frame = await this.deps.captureFrame(s.preferredDisplayId, s.modelSpeed);
@@ -491,6 +505,8 @@ export class AgentLoop {
         this.realtime?.sendScreenFrame(frame);
       } catch {
         // Skip transient capture errors
+      } finally {
+        this.framePumpInFlight = false;
       }
     }, Math.max(400, interval * 2));
   }
@@ -747,6 +763,76 @@ export class AgentLoop {
     }
 
     this.addTranscript('user', clean, { source });
+
+    // Zero-LLM instant fast-path for unambiguous deterministic commands (<50ms).
+    const instant = parseInstantCommand(clean);
+    if (instant) {
+      const settings = this.deps.getSettings();
+      if (instant.kind === 'clear_overlay') {
+        this.clearAnnotations();
+        this.statusLine = 'Cleared overlay';
+        this.pushTimeline('done', instant.label, 'ok', 1);
+        this.emit();
+        return;
+      }
+      if (settings.mode === 'act') {
+        const tStart = Date.now();
+        try {
+          this.state = 'acting';
+          this.statusLine = instant.label;
+          this.emit(false);
+          if (instant.kind === 'focus_app') {
+            const ac = new AbortController();
+            const res = await focusOrLaunchApp(instant.app, {
+              launchIfMissing: instant.launchIfMissing,
+              dryRun: settings.dryRun,
+              signal: ac.signal,
+            });
+            if (res.ok) {
+              const dt = Date.now() - tStart;
+              this.stepCount++;
+              this.lastTimings = { captureMs: 0, modelMs: 0, actionMs: dt, totalMs: dt };
+              this.addTranscript('action', `${res.message} (instant, ${dt}ms)`, { source: 'tool', status: 'ok' });
+              this.pushTimeline('done', `${instant.label} (instant)`, 'ok', dt);
+              this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+              this.statusLine = res.message;
+              this.emit();
+              return;
+            }
+            // Fall through to normal LLM loop if app switch couldn't find the app
+          } else {
+            const display = this.deps.resolveDisplay(settings.preferredDisplayId);
+            const ac = new AbortController();
+            await this.deps.executor.run(
+              instant.kind === 'scroll'
+                ? { type: 'scroll', x: 0.5, y: 0.5, dy: instant.dy, label: instant.label }
+                : { type: 'press_key', key: instant.key, label: instant.label },
+              display,
+              {
+                speed: settings.actionSpeed,
+                driverMode: settings.inputDriver,
+                dryRun: settings.dryRun,
+                humanInputPriority: settings.safety.humanInputPriority,
+                mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
+                signal: ac.signal,
+              },
+            );
+            const dt = Date.now() - tStart;
+            this.stepCount++;
+            this.lastTimings = { captureMs: 0, modelMs: 0, actionMs: dt, totalMs: dt };
+            this.addTranscript('action', `${instant.label} (instant, ${dt}ms)`, { source: 'tool', status: 'ok' });
+            this.pushTimeline('done', `${instant.label} (instant)`, 'ok', dt);
+            this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+            this.statusLine = instant.label;
+            this.emit();
+            return;
+          }
+        } catch {
+          // Fall through to full agent loop if instant path fails
+        }
+      }
+    }
+
     await this.runTurnLoop(clean, source);
   }
 
@@ -769,12 +855,14 @@ export class AgentLoop {
         const turnDisplay = this.deps.resolveDisplay(settings.preferredDisplayId);
         const tools = getToolsForMode(settings.mode);
 
+        let turnCaptureMs = 0;
         if (promptText) {
           this.state = 'thinking';
           this.statusLine = 'Observing screen…';
           this.emit();
 
           let frame: CaptureFrame | undefined;
+          const capT0 = Date.now();
           try {
             frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
           } catch (err) {
@@ -784,6 +872,7 @@ export class AgentLoop {
               { status: 'error' },
             );
           }
+          turnCaptureMs += Date.now() - capT0;
 
           this.messages.push({ role: 'user', text: promptText, image: frame });
           this.pruneHistory();
@@ -847,7 +936,7 @@ export class AgentLoop {
                   throw err;
                 }
                 const nextAttempt = attempt + 1;
-                const delayMs = attempt === 1 ? 1500 : 3500;
+                const delayMs = attempt === 1 ? 400 : 1200;
                 this.statusLine = `Retrying ${label}… ${nextAttempt}/${maxAttempts}`;
                 this.pushTimeline('plan', `Retrying… ${nextAttempt}/${maxAttempts}`, 'running');
                 this.emit();
@@ -920,6 +1009,13 @@ export class AgentLoop {
           });
 
           if (resp.toolCalls.length === 0) {
+            this.lastTimings = {
+              captureMs: turnCaptureMs,
+              modelMs: turnMs,
+              actionMs: 0,
+              totalMs: turnCaptureMs + turnMs,
+            };
+            turnCaptureMs = 0;
             this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
             this.statusLine = resp.text ? resp.text.slice(0, 72) : 'Waiting for your next instruction';
             finished = true;
@@ -928,14 +1024,31 @@ export class AgentLoop {
 
           // Execute tool calls while GUARANTEEING every call.id receives a matching ToolResult
           // (prevents HTTP 400 orphaned tool_calls on abort, deny, finish, pause, or error).
+          // Safe batching: allow click -> type_text -> press_key chains in ONE round-trip,
+          // pausing for reobserve only before a second pointer click/drag (e.g. menu -> submenu).
           const results: ToolResult[] = [];
           const answeredIds = new Set<string>();
           let denied = false;
           let reobserve = false;
+          let turnActionMs = 0;
+          const isPointerClickOrDrag = (name: string) =>
+            name === 'click' || name === 'double_click' || name === 'right_click' || name === 'middle_click' || name === 'drag';
           try {
-            for (const call of resp.toolCalls) {
+            for (let idx = 0; idx < resp.toolCalls.length; idx++) {
+              const call = resp.toolCalls[idx];
               if (controller.signal.aborted || denied || reobserve) break;
-              const tr = await this.executeSingleTool(call, controller.signal, turnDisplay);
+              const nextCall = resp.toolCalls[idx + 1];
+              const isClickAction =
+                call.name === 'click' || call.name === 'double_click' || call.name === 'right_click';
+              const mustReobserveBeforeNext =
+                isClickAction && Boolean(nextCall && isPointerClickOrDrag(nextCall.name));
+              // Skip wasted intermediate capture when another safe step runs right after in the same batch.
+              const skipPostCapture =
+                Boolean(nextCall) && !mustReobserveBeforeNext && nextCall.name !== 'finish';
+              const actT0 = Date.now();
+              const tr = await this.executeSingleTool(call, controller.signal, turnDisplay, skipPostCapture);
+              const stepDt = Date.now() - actT0;
+              turnActionMs += stepDt;
               results.push(tr);
               answeredIds.add(call.id);
               this.pushTimeline(
@@ -946,6 +1059,7 @@ export class AgentLoop {
                     : 'act',
                 summarizeToolCall(call),
                 tr.ok ? 'ok' : 'blocked',
+                stepDt,
               );
               if (tr.output.startsWith('User denied')) {
                 denied = true;
@@ -968,12 +1082,7 @@ export class AgentLoop {
                 break;
               }
               // Guard against blind chained menu clicks (e.g. clicking a submenu before confirming it opened).
-              if (
-                tr.ok &&
-                (call.name === 'click' || call.name === 'double_click' || call.name === 'right_click') &&
-                resp.toolCalls.length > answeredIds.size &&
-                tr.imageBase64
-              ) {
+              if (tr.ok && mustReobserveBeforeNext && tr.imageBase64) {
                 reobserve = true;
               }
             }
@@ -997,6 +1106,17 @@ export class AgentLoop {
               this.pruneHistory();
             }
           }
+          const totalMs = turnCaptureMs + turnMs + turnActionMs;
+          this.lastTimings = {
+            captureMs: turnCaptureMs,
+            modelMs: turnMs,
+            actionMs: turnActionMs,
+            totalMs,
+          };
+          console.debug(
+            `[SpaceDive timing] capture=${turnCaptureMs}ms model=${turnMs}ms action=${turnActionMs}ms total=${totalMs}ms`,
+          );
+          turnCaptureMs = 0;
           this.emit();
         }
 
@@ -1046,6 +1166,7 @@ export class AgentLoop {
     call: ToolCall,
     signal: AbortSignal,
     fixedDisplay?: DisplayInfo,
+    skipPostCapture = false,
   ): Promise<ToolResult> {
     const settings = this.deps.getSettings();
     const summary = summarizeToolCall(call);
@@ -1286,10 +1407,12 @@ export class AgentLoop {
         : undefined;
 
       let frame: CaptureFrame | undefined;
-      try {
-        frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
-      } catch {
-        // Optional post-action frame
+      if (!skipPostCapture) {
+        try {
+          frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
+        } catch {
+          // Optional post-action frame
+        }
       }
 
       const verifyNote =
@@ -1451,7 +1574,7 @@ export class AgentLoop {
 
   setCursor(cursor: Partial<ActionCursorState>): void {
     this.cursor = { ...this.cursor, ...cursor };
-    this.emit();
+    this.emit(false);
   }
 
   private clearExpiryTimer(id: string): void {
