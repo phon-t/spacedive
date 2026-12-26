@@ -20,6 +20,7 @@ function OverlayApp() {
     <OverlayLayer
       annotations={snap.annotations}
       cursor={snap.cursor}
+      cursorStyle={snap.cursorStyle}
       onDismiss={(id) => void spaceDive.dismissAnnotation(id)}
       onHoverInteractive={(interactive) => void spaceDive.setOverlayInteractive(interactive)}
     />

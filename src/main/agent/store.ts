@@ -126,6 +126,11 @@ export class SpaceDiveStore {
           },
           usage: { ...DEFAULT_SETTINGS.usage, ...(raw.settings.usage ?? {}) },
           privacy: { ...DEFAULT_SETTINGS.privacy, ...(raw.settings.privacy ?? {}) },
+          cursorStyle: { ...DEFAULT_SETTINGS.cursorStyle!, ...(raw.settings.cursorStyle ?? {}) },
+          hudAppearance: { ...DEFAULT_SETTINGS.hudAppearance!, ...(raw.settings.hudAppearance ?? {}) },
+          accentPreset: raw.settings.accentPreset ?? DEFAULT_SETTINGS.accentPreset,
+          // Existing users upgrading from earlier versions skip the first-run wizard automatically.
+          onboardingComplete: raw.settings.onboardingComplete ?? true,
         };
       }
       if (Array.isArray(raw.memory)) {
@@ -236,6 +241,12 @@ export class SpaceDiveStore {
       safety: patch.safety ? { ...this.settings.safety, ...patch.safety } : this.settings.safety,
       usage: patch.usage ? { ...this.settings.usage, ...patch.usage } : this.settings.usage,
       privacy: patch.privacy ? { ...this.settings.privacy, ...patch.privacy } : this.settings.privacy,
+      cursorStyle: patch.cursorStyle
+        ? { ...DEFAULT_SETTINGS.cursorStyle!, ...this.settings.cursorStyle, ...patch.cursorStyle }
+        : this.settings.cursorStyle,
+      hudAppearance: patch.hudAppearance
+        ? { ...DEFAULT_SETTINGS.hudAppearance!, ...this.settings.hudAppearance, ...patch.hudAppearance }
+        : this.settings.hudAppearance,
     };
     this.save();
     return this.getSettings();

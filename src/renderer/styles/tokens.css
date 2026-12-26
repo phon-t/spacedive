@@ -114,6 +114,19 @@
   --shadow-card: 0 6px 18px -8px rgba(0, 0, 0, 0.09);
 }
 
+/* Optional restrained accent presets (defaults to monochrome) */
+[data-accent='amber'] { --accent: #f59e0b; --accent-deep: #d97706; --accent-ink: #18181b; }
+[data-theme='light'][data-accent='amber'] { --accent: #b45309; --accent-deep: #92400e; --accent-ink: #ffffff; }
+
+[data-accent='emerald'] { --accent: #10b981; --accent-deep: #059669; --accent-ink: #022c22; }
+[data-theme='light'][data-accent='emerald'] { --accent: #047857; --accent-deep: #065f46; --accent-ink: #ffffff; }
+
+[data-accent='cobalt'] { --accent: #60a5fa; --accent-deep: #3b82f6; --accent-ink: #0c1829; }
+[data-theme='light'][data-accent='cobalt'] { --accent: #1d4ed8; --accent-deep: #1e40af; --accent-ink: #ffffff; }
+
+[data-accent='rose'] { --accent: #fb7185; --accent-deep: #e11d48; --accent-ink: #1f050b; }
+[data-theme='light'][data-accent='rose'] { --accent: #be123c; --accent-deep: #9f1239; --accent-ink: #ffffff; }
+
 *,
 *::before,
 *::after {

@@ -271,6 +271,7 @@
   color: #f4f4f5;
   font-size: 11px;
   font-weight: 500;
+  line-height: 1.3;
   padding: 2px 8px;
   border-radius: 6px;
   white-space: nowrap;
@@ -282,4 +283,81 @@
   border-style: dashed;
   border-color: rgba(255, 255, 255, 0.35);
   color: #e4e4e7;
+}
+
+.sd-vc-glyph {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  transition: transform 0.08s ease;
+}
+
+.sd-vc-glyph.clicking svg {
+  transform: scale(0.86);
+  transition: transform 0.08s ease;
+}
+
+.sd-vc-glyph.simulated {
+  opacity: 0.65;
+}
+
+.sd-cursor-trail-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 48;
+  transition: opacity 0.25s ease;
+}
+
+.sd-cursor-preview-pad {
+  position: relative;
+  height: 152px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-2);
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sd-cursor-preview-pad.compact {
+  height: 128px;
+}
+
+.sd-cp-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
+  background-size: 24px 24px;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.sd-cp-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.sd-cp-trail {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.sd-cp-cursor-wrap {
+  position: absolute;
+  transition: left 0.42s cubic-bezier(0.22, 1, 0.36, 1), top 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
 }

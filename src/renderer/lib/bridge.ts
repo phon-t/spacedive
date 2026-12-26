@@ -69,7 +69,13 @@ function isLocalUrl(url: string): boolean {
  * outside Electron. Drives the live Luma Studio sandbox cleanly without side effects.
  */
 function createBrowserDemoAPI(): SpaceDiveAPI {
-  let settings: SpaceDiveSettings = structuredClone(DEFAULT_SETTINGS);
+  let settings: SpaceDiveSettings = {
+    ...structuredClone(DEFAULT_SETTINGS),
+    onboardingComplete: true,
+    cursorStyle: { ...DEFAULT_SETTINGS.cursorStyle! },
+    hudAppearance: { ...DEFAULT_SETTINGS.hudAppearance! },
+    accentPreset: DEFAULT_SETTINGS.accentPreset,
+  };
   let memory: MemoryItem[] = [
     { id: 'mem_1', text: 'Prefer keyboard shortcuts over nested menus.', createdAt: Date.now() - 86000 },
   ];
@@ -154,6 +160,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       dryRun: Boolean(settings.dryRun),
       skippedFrames,
       overlayStyle: { ...settings.overlayStyle },
+      cursorStyle: settings.cursorStyle ? { ...settings.cursorStyle } : undefined,
       pendingConfirmation,
       statusLine,
       cursor: { ...cursor, mode: settings.mode },

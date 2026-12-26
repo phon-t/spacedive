@@ -1,6 +1,7 @@
+import { DEFAULT_SETTINGS, HUD_WIDTH_PX } from '@shared/defaults';
 import { BUILTIN_MACROS } from '@shared/macros';
 import { filterSlashCommands } from '@shared/slash';
-import type { ActionSpeed, SessionSnapshot, ThemeMode } from '@shared/types';
+import type { AccentPreset, ActionSpeed, HudAppearance, SessionSnapshot, ThemeMode } from '@shared/types';
 import {
   Activity,
   ArrowUp,
@@ -49,6 +50,8 @@ export function HudApp() {
   const [micLevel, setMicLevel] = useState(0);
   const [escNotice, setEscNotice] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>('system');
+  const [accentPreset, setAccentPreset] = useState<AccentPreset>('monochrome');
+  const [hudAppearance, setHudAppearance] = useState<HudAppearance>(DEFAULT_SETTINGS.hudAppearance!);
 
   const [studio, setStudio] = useState<StudioState>({
     exposure: 100,
@@ -77,14 +80,30 @@ export function HudApp() {
   snapRef.current = snap;
 
   useEffect(() => {
+    const sync = (s: {
+      theme: ThemeMode;
+      accentPreset?: AccentPreset;
+      hudAppearance?: HudAppearance;
+    }) => {
+      setTheme(s.theme);
+      setAccentPreset(s.accentPreset ?? 'monochrome');
+      if (s.hudAppearance) setHudAppearance(s.hudAppearance);
+    };
     void spaceDive.getSnapshot().then(setSnap);
     void spaceDive.getSettings().then((s) => {
-      setTheme(s.theme);
+      sync(s);
       if (typeof s.hudExpanded === 'boolean') setExpanded(s.hudExpanded);
     });
 
     const offSnap = spaceDive.onSnapshot(setSnap);
-    const offSettings = spaceDive.onSettings((s) => setTheme(s.theme));
+    const offSettings = spaceDive.onSettings(sync);
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        void spaceDive.openSettings();
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
     const offAudio = spaceDive.onAudioOutput((pcm, rate) => {
       if (!audioRef.current) audioRef.current = new AudioEngine();
       audioRef.current.playPcm16(pcm, rate);
@@ -116,6 +135,7 @@ export function HudApp() {
     });
 
     return () => {
+      window.removeEventListener('keydown', onShortcut);
       offSnap();
       offSettings();
       offAudio();
@@ -128,7 +148,7 @@ export function HudApp() {
     };
   }, []);
 
-  useEffect(() => applyTheme(theme), [theme]);
+  useEffect(() => applyTheme(theme, accentPreset), [theme, accentPreset]);
 
   // Dynamically resize Electron HUD window to fit pill, slash popup, safety gate, or expanded drawer with zero clipping.
   useEffect(() => {
@@ -308,12 +328,23 @@ export function HudApp() {
   const waveBars = [0.42, 0.85, 1.0, 0.72, 0.42];
   const timeline = snap.timeline ?? [];
 
+  const hudWidth = HUD_WIDTH_PX[hudAppearance.width] ?? HUD_WIDTH_PX.slim;
+  const hudOpacity = Math.max(0.6, Math.min(0.98, hudAppearance.opacity ?? 0.88));
+  const hudBgStyle =
+    theme === 'light' || (theme === 'system' && typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches)
+      ? `rgba(252, 252, 251, ${hudOpacity})`
+      : `rgba(20, 20, 21, ${hudOpacity})`;
+
   const shellContent = (
     <div
       ref={shellRef}
-      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'}`}
+      className={`sd-hud-shell state-${snap.state} ${expanded ? 'expanded' : 'compact'} corner-${hudAppearance.corner}`}
+      style={{
+        width: `${hudWidth}px`,
+        ['--bg-hud' as string]: hudBgStyle,
+      }}
     >
-      {/* Sleek Skydive-style Primary Floating Pill Bar */}
+      {/* Ultra-slim minimalist floating command bar — extras live inside expanded drawer */}
       <div className="sd-hud-bar">
         <div
           className={`sd-orb state-${snap.state}`}
@@ -364,70 +395,21 @@ export function HudApp() {
                 escNotice
                   ? 'Stopped (Esc × 2)'
                   : isBusy
-                    ? 'Steer or type a correction…'
-                    : 'Ask SpaceDive… or type "/"'
+                    ? 'Steer or redirect…'
+                    : 'Ask SpaceDive…'
               }
               autoComplete="off"
               aria-label="Instruction for SpaceDive"
             />
             {input.trim() && (
               <button type="submit" className="sd-send-btn" aria-label="Send instruction">
-                <ArrowUp size={13} strokeWidth={2.2} />
+                <ArrowUp size={12} strokeWidth={2.4} />
               </button>
             )}
           </form>
         )}
 
         <div className="sd-bar-actions">
-          <div className="sd-mode-seg" role="group" aria-label="Operation mode">
-            <button
-              type="button"
-              className={snap.mode === 'act' ? 'active' : ''}
-              aria-pressed={snap.mode === 'act'}
-              onClick={() => void spaceDive.setMode('act')}
-              title="Act mode (full desktop control)"
-            >
-              Act
-            </button>
-            <button
-              type="button"
-              className={snap.mode === 'teach' ? 'active' : ''}
-              aria-pressed={snap.mode === 'teach'}
-              onClick={() => void spaceDive.setMode('teach')}
-              title="Teach mode (draw & explain only)"
-            >
-              Teach
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className={`sd-icon-btn ${snap.replyMode === 'voice' ? 'reply-voice' : ''}`}
-            onClick={() => void spaceDive.setReplyMode(snap.replyMode === 'voice' ? 'text' : 'voice')}
-            title={
-              snap.replyMode === 'voice'
-                ? 'Replies: Voice (click for Text-only)'
-                : 'Replies: Text-only (click for Voice)'
-            }
-            aria-label={snap.replyMode === 'voice' ? 'Switch replies to text' : 'Switch replies to voice'}
-          >
-            {snap.replyMode === 'voice' ? <Volume2 size={13} strokeWidth={1.75} /> : <VolumeX size={13} strokeWidth={1.75} />}
-          </button>
-
-          <button
-            type="button"
-            className={`sd-icon-btn ${isListening ? 'mic-live' : ''}`}
-            onClick={() => void handleVoiceToggle()}
-            title={snap.muted ? 'Unmute microphone' : 'Switch to voice'}
-            aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
-          >
-            {snap.inputMode === 'voice' && !snap.muted ? (
-              <Mic size={13} strokeWidth={1.75} />
-            ) : (
-              <MicOff size={13} strokeWidth={1.75} />
-            )}
-          </button>
-
           {(isBusy || isListening) && (
             <button
               type="button"
@@ -436,9 +418,19 @@ export function HudApp() {
               title="Stop (Esc × 2)"
               aria-label="Stop SpaceDive"
             >
-              <Square size={9} fill="currentColor" />
+              <Square size={8.5} fill="currentColor" />
             </button>
           )}
+
+          <button
+            type="button"
+            className="sd-icon-btn"
+            onClick={() => void spaceDive.openSettings()}
+            title="Settings (Ctrl/Cmd + ,)"
+            aria-label="Open Settings"
+          >
+            <Settings size={13} strokeWidth={1.75} />
+          </button>
 
           <button
             type="button"
@@ -450,23 +442,11 @@ export function HudApp() {
                 return next;
               })
             }
-            title={expanded ? 'Collapse bar' : 'Expand session, timeline & macros'}
+            title={expanded ? 'Collapse bar' : 'Expand controls, session & macros'}
             aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
           >
             {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
           </button>
-
-          {isElectronEnv && (
-            <button
-              type="button"
-              className="sd-icon-btn"
-              onClick={() => void spaceDive.hideHud()}
-              title="Hide bar (Ctrl/Cmd+Shift+Space to reopen)"
-              aria-label="Hide SpaceDive"
-            >
-              <EyeOff size={12} strokeWidth={1.75} />
-            </button>
-          )}
         </div>
       </div>
 
@@ -583,6 +563,77 @@ export function HudApp() {
       {/* Progressive-Disclosure Drawer */}
       {expanded && (
         <div className="sd-drawer">
+          <div className="sd-drawer-mode-bar">
+            <div className="sd-mode-seg" role="group" aria-label="Operation mode">
+              <button
+                type="button"
+                className={snap.mode === 'act' ? 'active' : ''}
+                aria-pressed={snap.mode === 'act'}
+                onClick={() => void spaceDive.setMode('act')}
+                title="Act mode (full desktop control)"
+              >
+                Act
+              </button>
+              <button
+                type="button"
+                className={snap.mode === 'teach' ? 'active' : ''}
+                aria-pressed={snap.mode === 'teach'}
+                onClick={() => void spaceDive.setMode('teach')}
+                title="Teach mode (draw & explain only)"
+              >
+                Teach
+              </button>
+            </div>
+
+            <div className="sd-mode-tools">
+              <button
+                type="button"
+                className={`sd-icon-btn sm ${snap.replyMode === 'voice' ? 'reply-voice' : ''}`}
+                onClick={() =>
+                  void spaceDive.setReplyMode(snap.replyMode === 'voice' ? 'text' : 'voice')
+                }
+                title={
+                  snap.replyMode === 'voice'
+                    ? 'Replies: Voice (click for Text-only)'
+                    : 'Replies: Text-only (click for Voice)'
+                }
+                aria-label={
+                  snap.replyMode === 'voice' ? 'Switch replies to text' : 'Switch replies to voice'
+                }
+              >
+                {snap.replyMode === 'voice' ? (
+                  <Volume2 size={13} strokeWidth={1.75} />
+                ) : (
+                  <VolumeX size={13} strokeWidth={1.75} />
+                )}
+              </button>
+              <button
+                type="button"
+                className={`sd-icon-btn sm ${isListening ? 'mic-live' : ''}`}
+                onClick={() => void handleVoiceToggle()}
+                title={snap.muted ? 'Unmute microphone' : 'Toggle voice input'}
+                aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
+              >
+                {snap.inputMode === 'voice' && !snap.muted ? (
+                  <Mic size={13} strokeWidth={1.75} />
+                ) : (
+                  <MicOff size={13} strokeWidth={1.75} />
+                )}
+              </button>
+              {isElectronEnv && (
+                <button
+                  type="button"
+                  className="sd-icon-btn sm"
+                  onClick={() => void spaceDive.hideHud()}
+                  title="Hide bar (Ctrl/Cmd+Shift+Space to reopen)"
+                  aria-label="Hide SpaceDive"
+                >
+                  <EyeOff size={12} strokeWidth={1.75} />
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="sd-tabs" role="tablist" aria-label="Session panels">
             <button
               type="button"
@@ -860,6 +911,7 @@ export function HudApp() {
       <OverlayLayer
         annotations={snap.annotations}
         cursor={snap.cursor}
+        cursorStyle={snap.cursorStyle}
         onDismiss={(id) => void spaceDive.dismissAnnotation(id)}
       />
     </div>

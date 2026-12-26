@@ -1,10 +1,13 @@
-import type { ActionCursorState, OverlayAnnotation } from '@shared/types';
+import { DEFAULT_SETTINGS } from '@shared/defaults';
+import type { ActionCursorState, CursorStyle, OverlayAnnotation } from '@shared/types';
 import { X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { resolveCursorColors, VirtualCursorGlyph } from './VirtualCursor';
 
 interface OverlayLayerProps {
   annotations: OverlayAnnotation[];
   cursor: ActionCursorState;
+  cursorStyle?: CursorStyle;
   onDismiss: (id: string) => void;
   onHoverInteractive?: (interactive: boolean) => void;
 }
@@ -12,11 +15,26 @@ interface OverlayLayerProps {
 export function OverlayLayer({
   annotations,
   cursor,
+  cursorStyle,
   onDismiss,
   onHoverInteractive,
 }: OverlayLayerProps) {
   const hoveredSetRef = useRef<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [trail, setTrail] = useState<Array<{ id: number; x: number; y: number }>>([]);
+  const activeCursorStyle = cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!;
+
+  useEffect(() => {
+    if (!cursor.visible || !activeCursorStyle.showTrail) {
+      setTrail([]);
+      return;
+    }
+    setTrail((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && Math.hypot(last.x - cursor.x, last.y - cursor.y) < 0.015) return prev;
+      return [...prev.slice(-5), { id: Date.now() + Math.random(), x: cursor.x, y: cursor.y }];
+    });
+  }, [cursor.visible, cursor.x, cursor.y, activeCursorStyle.showTrail]);
 
   // Sync interactive click-through whenever hovered annotation disappears or is cleared.
   useEffect(() => {
@@ -302,32 +320,36 @@ export function OverlayLayer({
         );
       })}
 
+      {cursor.visible &&
+        activeCursorStyle.showTrail &&
+        trail.map((pt, idx) => {
+          const colors = resolveCursorColors(activeCursorStyle, cursor.mode, cursor.simulated);
+          return (
+            <span
+              key={pt.id}
+              className="sd-cursor-trail-dot"
+              style={{
+                left: `${pt.x * 100}%`,
+                top: `${pt.y * 100}%`,
+                opacity: ((idx + 1) / trail.length) * (cursor.simulated ? 0.22 : 0.36),
+                background: colors.fill,
+              }}
+            />
+          );
+        })}
+
       {cursor.visible && (
         <div
-          className={`sd-ai-cursor ${cursor.clicking ? 'clicking' : ''} ${cursor.mode === 'teach' ? 'teach' : ''} ${cursor.simulated ? 'simulated' : ''}`}
+          className="sd-ai-cursor"
           style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
         >
-          <svg width="20" height="22" viewBox="0 0 20 22" fill="none">
-            <path
-              d="M2.5 2L17.5 11.2L10.3 12.6L7.2 19.5L2.5 2Z"
-              fill={cursor.simulated ? 'rgba(244, 244, 245, 0.25)' : cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5'}
-              stroke={cursor.simulated ? '#f4f4f5' : '#0b0f14'}
-              strokeWidth="1.5"
-              strokeDasharray={cursor.simulated ? '3 2' : undefined}
-              strokeLinejoin="round"
-            />
-          </svg>
-          {cursor.clicking && (
-            <span
-              className="sd-click-ripple"
-              style={{ borderColor: cursor.simulated ? 'rgba(244, 244, 245, 0.5)' : cursor.mode === 'teach' ? '#f59e0b' : '#f4f4f5' }}
-            />
-          )}
-          {(cursor.label || cursor.simulated) && (
-            <span className={`sd-cursor-pill ${cursor.simulated ? 'simulated' : ''}`}>
-              {cursor.label || 'Simulated'}
-            </span>
-          )}
+          <VirtualCursorGlyph
+            style={activeCursorStyle}
+            mode={cursor.mode}
+            simulated={cursor.simulated}
+            clicking={cursor.clicking}
+            label={cursor.label}
+          />
         </div>
       )}
     </div>

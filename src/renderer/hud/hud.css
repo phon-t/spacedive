@@ -16,9 +16,9 @@
   background: transparent;
 }
 
-/* Main Floating Command Bar — Compact 420px Card (Raycast × Linear) */
+/* Main Floating Command Bar — Ultra-Slim Minimalist Pill (Width set dynamically) */
 .sd-hud-shell {
-  width: 420px;
+  width: 368px;
   max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
@@ -26,12 +26,13 @@
   color: var(--text-primary);
   font-size: 13px;
   -webkit-app-region: no-drag;
+  transition: width 0.16s ease;
 }
 
 .sd-hud-bar {
-  height: 46px;
-  padding: 0 6px 0 12px;
-  border-radius: 13px;
+  height: 40px;
+  padding: 0 5px 0 12px;
+  border-radius: 999px;
   background: var(--bg-hud);
   backdrop-filter: blur(24px) saturate(150%);
   -webkit-backdrop-filter: blur(24px) saturate(150%);
@@ -39,9 +40,17 @@
   box-shadow: var(--shadow-hud), var(--specular-top);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   -webkit-app-region: drag;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, border-radius 0.16s ease;
+}
+
+.sd-hud-shell.corner-pill .sd-hud-bar {
+  border-radius: 999px;
+}
+
+.sd-hud-shell.corner-rounded .sd-hud-bar {
+  border-radius: 12px;
 }
 
 .sd-hud-shell.state-awaiting_confirm .sd-hud-bar {
@@ -58,8 +67,8 @@
 /* Minimalist 6px Status Dot (replaces glowing orb) */
 .sd-orb {
   position: relative;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -71,8 +80,8 @@
 }
 
 .sd-orb-core {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--text-primary);
   opacity: 0.9;
@@ -109,7 +118,7 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .sd-input-form input {
@@ -117,8 +126,8 @@
   min-width: 0;
   border: none;
   background: transparent;
-  padding: 6px 0;
-  font-size: 13.5px;
+  padding: 5px 0;
+  font-size: 13px;
   font-weight: 450;
   letter-spacing: -0.01em;
   color: var(--text-primary);
@@ -130,8 +139,8 @@
 }
 
 .sd-send-btn {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   border-radius: 999px;
   border: none;
@@ -198,7 +207,7 @@
 .sd-bar-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   flex-shrink: 0;
 }
 
@@ -209,7 +218,6 @@
   border-radius: 7px;
   background: var(--bg-input-box);
   border: 1px solid var(--border-subtle);
-  margin-right: 4px;
 }
 
 .sd-mode-seg button {
@@ -218,7 +226,7 @@
   color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 500;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 5px;
   line-height: 1.25;
   transition: background 0.12s ease, color 0.12s ease;
@@ -240,9 +248,9 @@
 }
 
 .sd-icon-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -482,6 +490,22 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.sd-drawer-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-meta);
+}
+
+.sd-mode-tools {
+  display: flex;
+  align-items: center;
+  gap: 3px;
 }
 
 .sd-tabs {

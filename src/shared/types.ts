@@ -68,6 +68,30 @@ export interface OverlayStyle {
   fontSize: number;
 }
 
+export type CursorShape = 'skydive' | 'arrow' | 'dot' | 'crosshair' | 'ring';
+export type CursorSize = 'sm' | 'md' | 'lg' | 'xl';
+export type CursorLook = 'obsidian' | 'paper' | 'amber' | 'emerald' | 'cobalt' | 'rose' | 'custom';
+export type AccentPreset = 'monochrome' | 'amber' | 'emerald' | 'cobalt' | 'rose';
+export type HudCornerStyle = 'pill' | 'rounded';
+export type HudWidthPreset = 'slim' | 'standard' | 'wide';
+
+export interface CursorStyle {
+  shape: CursorShape;
+  size: CursorSize;
+  look: CursorLook;
+  customColor?: string;
+  showLabel: boolean;
+  showRipple: boolean;
+  showTrail: boolean;
+}
+
+export interface HudAppearance {
+  width: HudWidthPreset;
+  /** Surface opacity for the floating bar & drawer (0.6..0.98). */
+  opacity: number;
+  corner: HudCornerStyle;
+}
+
 export interface HotkeyConfig {
   toggleSession: string;
   switchInputMode: string;
@@ -140,6 +164,14 @@ export interface SpaceDiveSettings {
   frameDiffEnabled?: boolean;
   /** Remembers whether the floating HUD panel was left expanded or collapsed. */
   hudExpanded?: boolean;
+  /** First-run setup wizard completion flag. */
+  onboardingComplete?: boolean;
+  /** Subtle UI accent preset (defaults to restrained monochrome). */
+  accentPreset?: AccentPreset;
+  /** Custom virtual mouse pointer appearance & behavior. */
+  cursorStyle?: CursorStyle;
+  /** Compact floating bar sizing, translucency, and corner shape. */
+  hudAppearance?: HudAppearance;
 }
 
 export type RiskCategory =
@@ -289,6 +321,7 @@ export interface SessionSnapshot {
   canRetry?: boolean;
   skippedFrames?: number;
   overlayStyle: OverlayStyle;
+  cursorStyle?: CursorStyle;
   lastError?: string;
   failedHotkeys?: string[];
   pendingConfirmation?: PendingConfirmation;

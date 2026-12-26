@@ -1,14 +1,25 @@
 import {
+  ACCENT_PRESETS,
   ACTION_SPEED_PROFILES,
+  CURSOR_LOOK_PRESETS,
+  DEFAULT_SETTINGS,
   MODEL_SPEED_PROFILES,
   NOTE_COLOR_PRESETS,
 } from '@shared/defaults';
 import { BUILTIN_MACROS } from '@shared/macros';
 import { extractAskBeforePhrases } from '@shared/safety';
 import type {
+  AccentPreset,
   ActionSpeed,
   ConnectionTestResult,
+  CursorLook,
+  CursorShape,
+  CursorSize,
+  CursorStyle,
   DisplayInfo,
+  HudAppearance,
+  HudCornerStyle,
+  HudWidthPreset,
   MemoryItem,
   ModelSpeed,
   PermissionStatus,
@@ -30,15 +41,34 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   Shield,
+  SlidersHorizontal,
   Trash2,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
+import { CursorPreviewPad } from '../overlay/VirtualCursor';
+import { OnboardingWizard } from './OnboardingWizard';
 
-type TabId = 'providers' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
+type TabId = 'providers' | 'appearance' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
+
+const CURSOR_SHAPES: Array<{ id: CursorShape; label: string }> = [
+  { id: 'skydive', label: 'Skydive' },
+  { id: 'arrow', label: 'Arrow' },
+  { id: 'dot', label: 'Dot' },
+  { id: 'crosshair', label: 'Crosshair' },
+  { id: 'ring', label: 'Ring' },
+];
+
+const CURSOR_SIZES: Array<{ id: CursorSize; label: string }> = [
+  { id: 'sm', label: 'S' },
+  { id: 'md', label: 'M' },
+  { id: 'lg', label: 'L' },
+  { id: 'xl', label: 'XL' },
+];
 
 function isLocalUrl(url: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i.test(url.trim());
@@ -47,6 +77,7 @@ function isLocalUrl(url: string): boolean {
 export function SettingsApp() {
   const [tab, setTab] = useState<TabId>('providers');
   const [settings, setSettings] = useState<SpaceDiveSettings | null>(null);
+  const [showWizard, setShowWizard] = useState(false);
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
   const [showKey, setShowKey] = useState(false);
   const [testState, setTestState] = useState<Record<string, ConnectionTestResult | 'loading'>>({});
@@ -60,12 +91,26 @@ export function SettingsApp() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const themeMode = settings?.theme ?? 'system';
-  useEffect(() => applyTheme(themeMode), [themeMode]);
+  const accentPreset: AccentPreset = settings?.accentPreset ?? 'monochrome';
+  useEffect(() => applyTheme(themeMode, accentPreset), [themeMode, accentPreset]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const forceWizard = params.get('onboarding') === '1';
+    const initialTab = params.get('tab') as TabId | null;
+    if (
+      initialTab &&
+      ['providers', 'appearance', 'workflows', 'speed', 'safety', 'instructions', 'privacy'].includes(initialTab)
+    ) {
+      setTab(initialTab);
+    }
+
     void spaceDive.getSettings().then((s) => {
       setSettings(s);
       setSelectedProviderId(s.activeProviderId);
+      if (forceWizard || !s.onboardingComplete) {
+        setShowWizard(true);
+      }
     });
     void spaceDive.getSnapshot().then((snap) => setMemory(snap.memory));
     void spaceDive.getPermissions().then(setPermissions);
@@ -175,8 +220,39 @@ export function SettingsApp() {
 
   const extractedRules = extractAskBeforePhrases(settings.customInstructions);
 
+  const cursorStyle: CursorStyle = settings.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!;
+  const hudAppearance: HudAppearance = settings.hudAppearance ?? DEFAULT_SETTINGS.hudAppearance!;
+
+  const patchCursor = (patch: Partial<CursorStyle>, debounce = false) => {
+    const nextCursor = { ...cursorStyle, ...patch };
+    if (debounce) commitDebounced({ cursorStyle: nextCursor }, 'Updated pointer');
+    else void commit({ cursorStyle: nextCursor }, 'Updated pointer');
+  };
+
+  const patchHud = (patch: Partial<HudAppearance>, debounce = false) => {
+    const nextHud = { ...hudAppearance, ...patch };
+    if (debounce) commitDebounced({ hudAppearance: nextHud }, 'Updated bar');
+    else void commit({ hudAppearance: nextHud }, 'Updated bar');
+  };
+
+  if (showWizard) {
+    return (
+      <OnboardingWizard
+        settings={settings}
+        onUpdate={async (patch) => {
+          await commit(patch, '');
+        }}
+        onComplete={async () => {
+          await commit({ onboardingComplete: true }, 'Setup complete');
+          setShowWizard(false);
+        }}
+      />
+    );
+  }
+
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'providers', label: 'Providers', icon: <KeyRound size={14} strokeWidth={1.75} /> },
+    { id: 'appearance', label: 'Appearance & Cursor', icon: <SlidersHorizontal size={14} strokeWidth={1.75} /> },
     { id: 'workflows', label: 'Workflows', icon: <Command size={14} strokeWidth={1.75} /> },
     { id: 'speed', label: 'Speed & Replies', icon: <Gauge size={14} strokeWidth={1.75} /> },
     { id: 'safety', label: 'Safety', icon: <Shield size={14} strokeWidth={1.75} /> },
@@ -213,9 +289,19 @@ export function SettingsApp() {
           ))}
         </nav>
 
-        <div className="st-sidebar-foot">
-          <span className="st-license-badge">MIT · v0.1</span>
-          {savedToast && <span className="st-toast">{savedToast}</span>}
+        <div className="st-sidebar-bottom">
+          <button
+            type="button"
+            className="st-nav-btn st-wizard-relaunch"
+            onClick={() => setShowWizard(true)}
+          >
+            <RotateCcw size={13} strokeWidth={1.75} />
+            <span>Setup wizard</span>
+          </button>
+          <div className="st-sidebar-foot">
+            <span className="st-license-badge">MIT · v0.1</span>
+            {savedToast && <span className="st-toast">{savedToast}</span>}
+          </div>
         </div>
       </aside>
 
@@ -572,6 +658,313 @@ export function SettingsApp() {
           </section>
         )}
 
+        {/* APPEARANCE & VIRTUAL CURSOR TAB */}
+        {tab === 'appearance' && (
+          <section className="st-section">
+            <header className="st-head">
+              <div>
+                <h1>Appearance &amp; Virtual Cursor</h1>
+                <p>Personalize the floating command bar, theme accent, on-screen notes, and SpaceDive&apos;s virtual pointer.</p>
+              </div>
+              <button
+                type="button"
+                className="st-btn ghost"
+                onClick={() => setShowWizard(true)}
+              >
+                <RotateCcw size={13} strokeWidth={1.75} /> Run setup wizard
+              </button>
+            </header>
+
+            <div className="st-group">
+              <h2>Virtual Mouse Pointer</h2>
+              <CursorPreviewPad style={cursorStyle} />
+
+              <div className="st-cursor-controls">
+                <div className="st-field">
+                  <span>Shape</span>
+                  <div className="st-seg-group cols-5">
+                    {CURSOR_SHAPES.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className={cursorStyle.shape === s.id ? 'active' : ''}
+                        onClick={() => patchCursor({ shape: s.id })}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="st-form-grid">
+                  <div className="st-field">
+                    <span>Size</span>
+                    <div className="st-seg-group cols-4">
+                      {CURSOR_SIZES.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={cursorStyle.size === s.id ? 'active' : ''}
+                          onClick={() => patchCursor({ size: s.id })}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="st-field">
+                    <span>Look &amp; Color</span>
+                    <div className="st-look-row">
+                      {CURSOR_LOOK_PRESETS.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          title={p.name}
+                          aria-label={`Cursor look: ${p.name}`}
+                          className={`st-look-dot ${cursorStyle.look === p.id ? 'active' : ''}`}
+                          style={{ background: p.fill, borderColor: p.stroke }}
+                          onClick={() => patchCursor({ look: p.id as CursorLook })}
+                        />
+                      ))}
+                      <label
+                        className={`st-color-picker ${cursorStyle.look === 'custom' ? 'active' : ''}`}
+                        title="Custom pointer color"
+                      >
+                        <input
+                          type="color"
+                          aria-label="Custom cursor color"
+                          value={cursorStyle.customColor ?? '#18181b'}
+                          onChange={(e) =>
+                            patchCursor({ look: 'custom', customColor: e.target.value }, true)
+                          }
+                        />
+                        <span>Custom</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="st-check-strip">
+                  <label className="st-toggle">
+                    <input
+                      type="checkbox"
+                      checked={cursorStyle.showLabel}
+                      onChange={(e) => patchCursor({ showLabel: e.target.checked })}
+                    />
+                    <span>Show label</span>
+                  </label>
+                  <label className="st-toggle">
+                    <input
+                      type="checkbox"
+                      checked={cursorStyle.showRipple}
+                      onChange={(e) => patchCursor({ showRipple: e.target.checked })}
+                    />
+                    <span>Click ripple</span>
+                  </label>
+                  <label className="st-toggle">
+                    <input
+                      type="checkbox"
+                      checked={cursorStyle.showTrail}
+                      onChange={(e) => patchCursor({ showTrail: e.target.checked })}
+                    />
+                    <span>Motion trail</span>
+                  </label>
+                </div>
+                <p className="st-hint">
+                  In Dry-run mode, the pointer always switches to a translucent dashed ghost labeled &ldquo;Simulated&rdquo; so it never looks like a real click.
+                </p>
+              </div>
+            </div>
+
+            <div className="st-group">
+              <h2>Theme &amp; Accent</h2>
+              <div className="st-form-grid">
+                <label className="st-field">
+                  <span>Color Mode</span>
+                  <select
+                    value={settings.theme}
+                    onChange={(e) => void commit({ theme: e.target.value as ThemeMode })}
+                  >
+                    <option value="system">System (Auto Dark / Light)</option>
+                    <option value="dark">Graphite Dark</option>
+                    <option value="light">Warm Paper Light</option>
+                  </select>
+                </label>
+
+                <div className="st-field full">
+                  <span>Accent Tint</span>
+                  <div className="st-swatches">
+                    {ACCENT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`st-swatch-btn ${accentPreset === preset.id ? 'active' : ''}`}
+                        onClick={() => void commit({ accentPreset: preset.id })}
+                      >
+                        <span
+                          className="st-swatch-dot"
+                          style={{
+                            borderRadius: '999px',
+                            background: settings.theme === 'light' ? preset.light : preset.dark,
+                            borderColor: 'transparent',
+                          }}
+                        />
+                        <span>{preset.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="st-group">
+              <h2>Floating Bar</h2>
+              <div className="st-form-grid">
+                <div className="st-field">
+                  <span>Bar Width</span>
+                  <div className="st-seg-group cols-3">
+                    {([
+                      ['slim', 'Slim · 368'],
+                      ['standard', 'Standard · 408'],
+                      ['wide', 'Wide · 456'],
+                    ] as Array<[HudWidthPreset, string]>).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={hudAppearance.width === val ? 'active' : ''}
+                        onClick={() => patchHud({ width: val })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="st-field">
+                  <span>Corner Style</span>
+                  <div className="st-seg-group cols-2">
+                    {([
+                      ['pill', 'Pill'],
+                      ['rounded', 'Rounded'],
+                    ] as Array<[HudCornerStyle, string]>).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={hudAppearance.corner === val ? 'active' : ''}
+                        onClick={() => patchHud({ corner: val })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="st-field full" style={{ maxWidth: 360 }}>
+                  <span>Bar Opacity ({Math.round(hudAppearance.opacity * 100)}%)</span>
+                  <input
+                    type="range"
+                    min={0.6}
+                    max={0.98}
+                    step={0.02}
+                    value={hudAppearance.opacity}
+                    onChange={(e) => patchHud({ opacity: Number(e.target.value) }, true)}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="st-group">
+              <h2>On-Screen Notes &amp; Drawings</h2>
+              <div className="st-swatches">
+                {NOTE_COLOR_PRESETS.map((preset) => {
+                  const isCurrent =
+                    settings.overlayStyle.noteBackground.toLowerCase() ===
+                    preset.background.toLowerCase();
+                  return (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      className={`st-swatch-btn ${isCurrent ? 'active' : ''}`}
+                      onClick={() =>
+                        void commit({
+                          overlayStyle: {
+                            ...settings.overlayStyle,
+                            noteBackground: preset.background,
+                            noteTextColor: preset.textColor,
+                            accentColor: preset.accentColor,
+                          },
+                        })
+                      }
+                    >
+                      <span
+                        className="st-swatch-dot"
+                        style={{ background: preset.background, borderColor: preset.accentColor }}
+                      />
+                      <span>{preset.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                className="st-note-preview"
+                style={{
+                  background: settings.overlayStyle.noteBackground,
+                  color: settings.overlayStyle.noteTextColor,
+                  borderColor: settings.overlayStyle.accentColor,
+                  fontSize: settings.overlayStyle.fontSize,
+                }}
+              >
+                Click Export here — hover the note&apos;s corner × anytime to dismiss.
+              </div>
+              <div className="st-form-grid" style={{ maxWidth: 460, marginTop: 16 }}>
+                <label className="st-field">
+                  <span>Note Font Size ({settings.overlayStyle.fontSize}px)</span>
+                  <input
+                    type="range"
+                    min={11}
+                    max={20}
+                    step={1}
+                    value={settings.overlayStyle.fontSize}
+                    onChange={(e) =>
+                      commitDebounced(
+                        {
+                          overlayStyle: {
+                            ...settings.overlayStyle,
+                            fontSize: Number(e.target.value),
+                          },
+                        },
+                        '',
+                      )
+                    }
+                  />
+                </label>
+                <label className="st-field">
+                  <span>Drawing Stroke ({settings.overlayStyle.strokeWidth}px)</span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={6}
+                    step={0.5}
+                    value={settings.overlayStyle.strokeWidth}
+                    onChange={(e) =>
+                      commitDebounced(
+                        {
+                          overlayStyle: {
+                            ...settings.overlayStyle,
+                            strokeWidth: Number(e.target.value),
+                          },
+                        },
+                        '',
+                      )
+                    }
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* WORKFLOWS & MACROS TAB */}
         {tab === 'workflows' && (
           <section className="st-section">
@@ -581,12 +974,12 @@ export function SettingsApp() {
                 <p>One-click reusable desktop routines accessible from the HUD Macros tab or slash commands.</p>
               </div>
             </header>
-            <div className="st-option-cards two">
+            <div className="st-option-cards cols-2">
               {BUILTIN_MACROS.map((m) => (
                 <div key={m.id} className="st-option-card">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong>{m.title}</strong>
-                    <span className="st-chip subtle mono">{m.shortcut ?? m.mode}</span>
+                    <span className="st-chip mono">{m.shortcut ?? m.mode}</span>
                   </div>
                   <span>{m.description}</span>
                   <code className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 6 }}>
@@ -598,19 +991,19 @@ export function SettingsApp() {
           </section>
         )}
 
-        {/* SPEED & OVERLAY TAB */}
+        {/* SPEED & REPLIES TAB */}
         {tab === 'speed' && (
           <section className="st-section">
             <header className="st-head">
               <div>
-                <h1>Speed, Replies &amp; On-Screen Overlay</h1>
-                <p>Control how SpaceDive replies (text vs. voice), execution speed, and note styling.</p>
+                <h1>Speed &amp; Replies</h1>
+                <p>Control how SpaceDive replies (text vs. voice), cursor pacing, and frame efficiency.</p>
               </div>
             </header>
 
             <div className="st-group">
               <h2>Reply Mode</h2>
-              <div className="st-option-cards two">
+              <div className="st-option-cards cols-2">
                 {([
                   { id: 'text', title: 'On-Screen Text (Silent)', desc: 'Replies appear in the HUD & optional on-screen notes without speaking aloud.' },
                   { id: 'voice', title: 'Spoken Voice', desc: 'Speaks replies aloud via Realtime native audio or OS text-to-speech.' },
@@ -649,7 +1042,7 @@ export function SettingsApp() {
 
             <div className="st-group">
               <h2>Model Speed</h2>
-              <div className="st-option-cards two">
+              <div className="st-option-cards cols-2">
                 {(['default', 'fastest'] as ModelSpeed[]).map((sp) => (
                   <button
                     key={sp}
@@ -664,61 +1057,7 @@ export function SettingsApp() {
               </div>
             </div>
 
-            <div className="st-group">
-              <h2>On-Screen Note Colors</h2>
-              <div className="st-preset-row">
-                {NOTE_COLOR_PRESETS.map((preset) => {
-                  const isCurrent = settings.overlayStyle.noteBackground.toLowerCase() === preset.background.toLowerCase();
-                  return (
-                    <button
-                      key={preset.name}
-                      type="button"
-                      className={`st-swatch-btn ${isCurrent ? 'active' : ''}`}
-                      onClick={() =>
-                        void commit({
-                          overlayStyle: {
-                            ...settings.overlayStyle,
-                            noteBackground: preset.background,
-                            noteTextColor: preset.textColor,
-                            accentColor: preset.accentColor,
-                          },
-                        })
-                      }
-                    >
-                      <span
-                        className="st-swatch"
-                        style={{ background: preset.background, borderColor: preset.accentColor }}
-                      />
-                      <span>{preset.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div
-                className="st-note-preview"
-                style={{
-                  background: settings.overlayStyle.noteBackground,
-                  color: settings.overlayStyle.noteTextColor,
-                  borderColor: settings.overlayStyle.accentColor,
-                }}
-              >
-                Click Export here — hover the note&apos;s corner × anytime to dismiss.
-              </div>
-            </div>
-
             <div className="st-group" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label className="st-field" style={{ maxWidth: 260 }}>
-                <span>Appearance</span>
-                <select
-                  value={settings.theme}
-                  onChange={(e) => void commit({ theme: e.target.value as ThemeMode })}
-                >
-                  <option value="system">System (Auto Dark / Light)</option>
-                  <option value="dark">Graphite Dark</option>
-                  <option value="light">Warm Paper Light</option>
-                </select>
-              </label>
-
               <label className="st-toggle">
                 <input
                   type="checkbox"

@@ -11,8 +11,8 @@ function getRendererEntry(file: string): string {
 
 export function createHudWindow(excludeFromCapture: boolean): BrowserWindow {
   const primary = screen.getPrimaryDisplay().workArea;
-  const width = 436;
-  const height = 70;
+  const width = 472;
+  const height = 62;
 
   const win = new BrowserWindow({
     width,

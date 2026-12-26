@@ -305,7 +305,53 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   dryRun: false,
   frameDiffEnabled: true,
   hudExpanded: false,
+  onboardingComplete: false,
+  accentPreset: 'monochrome',
+  cursorStyle: {
+    shape: 'skydive',
+    size: 'md',
+    look: 'obsidian',
+    customColor: '#18181b',
+    showLabel: true,
+    showRipple: true,
+    showTrail: true,
+  },
+  hudAppearance: {
+    width: 'slim',
+    opacity: 0.88,
+    corner: 'pill',
+  },
 };
+
+export const CURSOR_SIZE_PX = {
+  sm: 18,
+  md: 24,
+  lg: 32,
+  xl: 40,
+} as const;
+
+export const HUD_WIDTH_PX = {
+  slim: 368,
+  standard: 408,
+  wide: 456,
+} as const;
+
+export const CURSOR_LOOK_PRESETS = [
+  { id: 'obsidian', name: 'Obsidian', fill: '#18181b', stroke: '#f4f4f5', halo: 'rgba(24,24,27,0.22)' },
+  { id: 'paper', name: 'Paper', fill: '#fcfcfb', stroke: '#18181b', halo: 'rgba(255,255,255,0.28)' },
+  { id: 'amber', name: 'Amber', fill: '#d97706', stroke: '#1c1917', halo: 'rgba(217,119,6,0.26)' },
+  { id: 'emerald', name: 'Emerald', fill: '#059669', stroke: '#022c22', halo: 'rgba(5,150,105,0.26)' },
+  { id: 'cobalt', name: 'Cobalt', fill: '#2563eb', stroke: '#f8fafc', halo: 'rgba(37,99,235,0.25)' },
+  { id: 'rose', name: 'Rose', fill: '#e11d48', stroke: '#fff1f2', halo: 'rgba(225,29,72,0.25)' },
+] as const;
+
+export const ACCENT_PRESETS = [
+  { id: 'monochrome', name: 'Monochrome', dark: '#f4f4f5', light: '#18181b' },
+  { id: 'amber', name: 'Amber', dark: '#f59e0b', light: '#b45309' },
+  { id: 'emerald', name: 'Emerald', dark: '#10b981', light: '#047857' },
+  { id: 'cobalt', name: 'Cobalt', dark: '#60a5fa', light: '#1d4ed8' },
+  { id: 'rose', name: 'Rose', dark: '#fb7185', light: '#be123c' },
+] as const;
 
 export const NOTE_COLOR_PRESETS = [
   { name: 'Paper', background: '#fcfcfb', textColor: '#18181b', accentColor: '#f4f4f5' },

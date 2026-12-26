@@ -209,6 +209,7 @@ export class AgentLoop {
       canRetry: this.canRetry,
       skippedFrames: this.frameDiff.skippedCount,
       overlayStyle: { ...settings.overlayStyle },
+      cursorStyle: settings.cursorStyle ? { ...settings.cursorStyle } : undefined,
       lastError: this.lastError,
       failedHotkeys: this.failedHotkeys.length > 0 ? [...this.failedHotkeys] : undefined,
       pendingConfirmation: this.pendingConfirmation

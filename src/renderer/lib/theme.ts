@@ -1,4 +1,4 @@
-import type { ThemeMode } from '../../shared/types';
+import type { AccentPreset, ThemeMode } from '../../shared/types';
 
 export function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   if (mode === 'light' || mode === 'dark') return mode;
@@ -8,9 +8,10 @@ export function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   return 'dark';
 }
 
-export function applyTheme(mode: ThemeMode): () => void {
+export function applyTheme(mode: ThemeMode, accent: AccentPreset = 'monochrome'): () => void {
   const apply = () => {
     document.documentElement.setAttribute('data-theme', resolveTheme(mode));
+    document.documentElement.setAttribute('data-accent', accent);
   };
   apply();
   if (mode !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {

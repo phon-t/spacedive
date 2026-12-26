@@ -212,6 +212,10 @@ if (!singleLock) {
 
     registerHotkeys();
 
+    if (!store.getSettings().onboardingComplete) {
+      openSettings();
+    }
+
     ipcMain.handle('sd:get-snapshot', () => loop.getSnapshot());
     ipcMain.handle('sd:get-settings', () => store.getSettings());
     ipcMain.handle('sd:update-settings', (_e, patch: Partial<SpaceDiveSettings>) => {
