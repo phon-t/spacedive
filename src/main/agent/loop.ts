@@ -35,6 +35,7 @@ import type {
 import { focusOrLaunchApp } from '../input/app-switcher';
 import type { ActionExecutor } from '../input/executor';
 import { sleepAbortable } from '../input/types';
+import { readUiTree, type UiElement, type UiTreeResult } from '../input/ui-tree';
 import {
   calculateTurnCost,
   isTransientError,
@@ -49,8 +50,10 @@ import {
 import type { RealtimeSession } from '../providers/realtime';
 import { FrameDiffDetector } from './frame-diff';
 import { normalizeZoomRegion, type ZoomRegion1000 } from './grounding';
+import { GroundingCache } from './grounding-cache';
 import { parseInstantCommand } from './instant';
 import { buildSystemPrompt } from './prompt';
+import { computeEncodedFrameDelta } from './visual-proof';
 
 export interface AgentLoopDeps {
   getSettings: () => SpaceDiveSettings;
@@ -69,6 +72,10 @@ export interface AgentLoopDeps {
     displayId: string | undefined,
     region: ZoomRegion1000,
   ) => Promise<CaptureFrame>;
+  readUiTree?: (
+    display: DisplayInfo,
+    opts: { query?: string; dryRun?: boolean; signal?: AbortSignal },
+  ) => Promise<UiTreeResult>;
   resolveDisplay: (displayId?: string) => DisplayInfo;
   executor: ActionExecutor;
   onSnapshot: (snapshot: SessionSnapshot) => void;
@@ -115,6 +122,9 @@ export class AgentLoop {
   private messages: AgentTurnMessage[] = [];
   private sessionAllowedCategories = new Set<RiskCategory>();
   private frameDiff = new FrameDiffDetector();
+  private groundingCache = new GroundingCache(12);
+  private lastUiElements: UiElement[] = [];
+  private lastFrameBase64?: string;
   private cursor: ActionCursorState = {
     visible: false,
     x: 0.5,
@@ -873,6 +883,9 @@ export class AgentLoop {
             );
           }
           turnCaptureMs += Date.now() - capT0;
+          if (frame?.base64) {
+            this.lastFrameBase64 = frame.base64;
+          }
 
           this.messages.push({ role: 'user', text: promptText, image: frame });
           this.pruneHistory();
@@ -1032,14 +1045,14 @@ export class AgentLoop {
           let reobserve = false;
           let turnActionMs = 0;
           const isPointerClickOrDrag = (name: string) =>
-            name === 'click' || name === 'double_click' || name === 'right_click' || name === 'middle_click' || name === 'drag';
+            name === 'click' || name === 'click_element' || name === 'double_click' || name === 'right_click' || name === 'middle_click' || name === 'drag';
           try {
             for (let idx = 0; idx < resp.toolCalls.length; idx++) {
               const call = resp.toolCalls[idx];
               if (controller.signal.aborted || denied || reobserve) break;
               const nextCall = resp.toolCalls[idx + 1];
               const isClickAction =
-                call.name === 'click' || call.name === 'double_click' || call.name === 'right_click';
+                call.name === 'click' || call.name === 'click_element' || call.name === 'double_click' || call.name === 'right_click';
               const mustReobserveBeforeNext =
                 isClickAction && Boolean(nextCall && isPointerClickOrDrag(nextCall.name));
               // Skip wasted intermediate capture when another safe step runs right after in the same batch.
@@ -1190,6 +1203,10 @@ export class AgentLoop {
       ...settings.safety,
       sessionAllowedCategories: Array.from(this.sessionAllowedCategories),
     };
+    if (call.name === 'click_element' && typeof call.args.label !== 'string') {
+      const el = this.lastUiElements.find((e) => e.ref === Math.round(Number(call.args.ref)));
+      if (el) call.args.label = el.name;
+    }
     const risk = assessToolCallRisk(call, safetyView, settings.customInstructions);
     if (risk.requiresConfirm) {
       const decision = await this.awaitConfirmation(call, summary, risk);
@@ -1355,6 +1372,122 @@ export class AgentLoop {
       };
     }
 
+    if (call.name === 'read_ui_tree') {
+      const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
+      const query = typeof call.args.query === 'string' ? call.args.query : '';
+      const reader = this.deps.readUiTree ?? readUiTree;
+      const res = await reader(display, { query, dryRun: settings.dryRun, signal });
+      if (res.ok) {
+        this.lastUiElements = res.elements;
+        for (const el of res.elements) {
+          this.groundingCache.set(this.lastFrameBase64, el.name, {
+            x: el.x,
+            y: el.y,
+            label: el.name,
+            source: 'ui_tree',
+          });
+        }
+      }
+      this.addTranscript('action', `${summary}${res.ok ? ` (${res.elements.length} controls)` : ''}`, {
+        source: 'tool',
+        status: res.ok ? 'ok' : 'error',
+      });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: res.ok,
+        output: res.message,
+      };
+    }
+
+    if (call.name === 'click_element') {
+      if (settings.mode === 'teach') {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'Cannot click elements in Teach mode. Use overlay annotation tools instead.',
+        };
+      }
+      const refNum = Math.round(Number(call.args.ref));
+      const target = this.lastUiElements.find((e) => e.ref === refNum);
+      if (!target) {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: `Element #${refNum} not found. Call read_ui_tree first to refresh element refs.`,
+        };
+      }
+      const clickKind =
+        call.args.clickType === 'double_click' || call.args.clickType === 'right_click'
+          ? call.args.clickType
+          : 'click';
+      const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
+      const outcome = await this.deps.executor.run(
+        {
+          type: clickKind,
+          x: target.x / 1000,
+          y: target.y / 1000,
+          label: `${target.name} (#${target.ref})`,
+        },
+        display,
+        {
+          speed: settings.actionSpeed,
+          driverMode: settings.inputDriver,
+          dryRun: settings.dryRun,
+          humanInputPriority: settings.safety.humanInputPriority,
+          mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
+          signal,
+        },
+      );
+      if (outcome.supersededByHuman) {
+        this.state = 'paused';
+        this.statusLine = 'Paused — you moved the mouse';
+        this.addTranscript('system', this.statusLine, { status: 'paused' });
+        this.emit();
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'Paused because the user moved the mouse to take control.',
+        };
+      }
+      this.addTranscript(
+        'action',
+        `Clicked #${target.ref} "${target.name}" @ (${target.x}, ${target.y})${settings.dryRun ? ' (dry-run)' : ''}`,
+        { source: 'tool', status: 'ok' },
+      );
+      const markPoint = { x: target.x / 1000, y: target.y / 1000 };
+      const prevB64 = this.lastFrameBase64;
+      let frame: CaptureFrame | undefined;
+      if (!skipPostCapture) {
+        try {
+          frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
+          if (frame?.base64) this.lastFrameBase64 = frame.base64;
+        } catch {
+          // Optional post-action frame
+        }
+      }
+      const delta = frame?.delta ?? (frame ? computeEncodedFrameDelta(prevB64, frame.base64) : undefined);
+      let proofNote = '';
+      if (delta && !delta.changed && !settings.dryRun) {
+        proofNote = ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or needs a fresh read_ui_tree/zoom_region.';
+        this.groundingCache.invalidate();
+      } else if (delta?.changed && delta.changedBox) {
+        proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
+      }
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: `Clicked #${target.ref} [${target.role}] "${target.name}" at exact center (${target.x}, ${target.y}) via ${outcome.driverUsed}.${proofNote}`,
+        imageBase64: frame?.base64,
+        imageMime: frame?.mimeType,
+      };
+    }
+
     if (call.name === 'finish') {
       const sum = String(call.args.summary ?? 'Done.');
       this.addTranscript('action', `Finished: ${sum}`, { source: 'tool', status: 'ok' });
@@ -1406,13 +1539,27 @@ export class AgentLoop {
         ? { x: computerAction.x!, y: computerAction.y! }
         : undefined;
 
+      const prevB64 = this.lastFrameBase64;
       let frame: CaptureFrame | undefined;
       if (!skipPostCapture) {
         try {
           frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
+          if (frame?.base64) this.lastFrameBase64 = frame.base64;
         } catch {
           // Optional post-action frame
         }
+      }
+
+      const delta =
+        isClickLike && frame
+          ? frame.delta ?? computeEncodedFrameDelta(prevB64, frame.base64)
+          : undefined;
+      let proofNote = '';
+      if (delta && !delta.changed && !settings.dryRun) {
+        proofNote = ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
+        this.groundingCache.invalidate();
+      } else if (delta?.changed && delta.changedBox) {
+        proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
       }
 
       const verifyNote =
@@ -1424,7 +1571,7 @@ export class AgentLoop {
         toolCallId: call.id,
         name: call.name,
         ok: true,
-        output: `Executed: ${summary} via ${outcome.driverUsed}.${verifyNote}`,
+        output: `Executed: ${summary} via ${outcome.driverUsed}.${proofNote}${verifyNote}`,
         imageBase64: frame?.base64,
         imageMime: frame?.mimeType,
       };

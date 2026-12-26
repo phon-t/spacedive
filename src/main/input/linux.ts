@@ -112,51 +112,53 @@ export class LinuxInputDriver implements InputDriver {
       case 'right_click':
       case 'middle_click': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
-        await this.run('xdotool', ['mousemove', '--sync', String(x), String(y)], opts.signal);
-        checkAborted(opts.signal);
         const button =
           action.type === 'right_click' ? '3' : action.type === 'middle_click' ? '2' : '1';
         const args =
           action.type === 'double_click'
-            ? ['click', '--repeat', '2', '--delay', '60', button]
-            : ['click', button];
+            ? ['mousemove', '--sync', String(x), String(y), 'click', '--repeat', '2', '--delay', '55', button]
+            : ['mousemove', '--sync', String(x), String(y), 'click', button];
         await this.run('xdotool', args, opts.signal);
         break;
       }
       case 'drag': {
         const start = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const end = normToDisplayPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
-        await this.run('xdotool', ['mousemove', '--sync', String(start.x), String(start.y), 'mousedown', '1'], opts.signal);
+        const steps = 6;
+        const stepSec = Math.max(0.01, opts.dragDurationMs / steps / 1000).toFixed(3);
+        const chain: string[] = ['mousemove', '--sync', String(start.x), String(start.y), 'mousedown', '1'];
+        for (let i = 1; i <= steps; i++) {
+          const ix = Math.round(start.x + ((end.x - start.x) * i) / steps);
+          const iy = Math.round(start.y + ((end.y - start.y) * i) / steps);
+          chain.push('sleep', stepSec, 'mousemove', '--sync', String(ix), String(iy));
+        }
+        chain.push('mouseup', '1');
         try {
-          const steps = 8;
-          for (let i = 1; i <= steps; i++) {
-            checkAborted(opts.signal);
-            const ix = Math.round(start.x + ((end.x - start.x) * i) / steps);
-            const iy = Math.round(start.y + ((end.y - start.y) * i) / steps);
-            await this.run('xdotool', ['mousemove', '--sync', String(ix), String(iy)], opts.signal);
-            await sleepAbortable(Math.round(opts.dragDurationMs / steps), opts.signal);
-          }
+          await this.run('xdotool', chain, opts.signal);
         } finally {
-          // Guarantee mouse button release even if aborted/Escx2 mid-drag.
-          await this.run('xdotool', ['mouseup', '1']).catch(() => undefined);
+          // Guarantee button release if aborted mid-chain
+          if (opts.signal.aborted) {
+            await this.run('xdotool', ['mouseup', '1']).catch(() => undefined);
+          }
         }
         break;
       }
       case 'scroll': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
-        await this.run('xdotool', ['mousemove', '--sync', String(x), String(y)], opts.signal);
         const dy = Math.round(action.dy ?? 0);
         const dx = Math.round(action.dx ?? 0);
+        const chain: string[] = ['mousemove', '--sync', String(x), String(y)];
         if (dy !== 0) {
           const btn = dy > 0 ? '5' : '4';
           const count = Math.min(20, Math.max(1, Math.abs(dy)));
-          await this.run('xdotool', ['click', '--repeat', String(count), '--delay', '20', btn], opts.signal);
+          chain.push('click', '--repeat', String(count), '--delay', '15', btn);
         }
         if (dx !== 0) {
           const btn = dx > 0 ? '7' : '6';
           const count = Math.min(20, Math.max(1, Math.abs(dx)));
-          await this.run('xdotool', ['click', '--repeat', String(count), '--delay', '20', btn], opts.signal);
+          chain.push('click', '--repeat', String(count), '--delay', '15', btn);
         }
+        await this.run('xdotool', chain, opts.signal);
         break;
       }
       case 'type_text': {

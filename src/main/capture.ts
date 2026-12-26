@@ -6,6 +6,9 @@ import {
   overlayCoordinateGridBGRA,
   type ZoomRegion1000,
 } from './agent/grounding';
+import { computeBitmapDelta, type RawBitmapFrame } from './agent/visual-proof';
+
+const lastBitmapByDisplay = new Map<string, RawBitmapFrame>();
 
 function resolvePhysicalBounds(d: Electron.Display): { x: number; y: number; width: number; height: number } {
   const scale = d.scaleFactor || 1;
@@ -110,8 +113,17 @@ export async function captureScreenFrame(opts: {
   }
 
   let img = source.thumbnail;
+  const raw = Buffer.from(img.toBitmap());
+  const curBitmap: RawBitmapFrame = { width: size.width, height: size.height, bgra: raw };
+  const prevBitmap = lastBitmapByDisplay.get(display.id);
+  const delta = prevBitmap ? computeBitmapDelta(prevBitmap, curBitmap) : undefined;
+  lastBitmapByDisplay.set(display.id, {
+    width: size.width,
+    height: size.height,
+    bgra: Uint8Array.from(raw),
+  });
+
   if (opts.markPoint) {
-    const raw = Buffer.from(img.toBitmap());
     overlayClickMarkerBGRA(raw, size.width, size.height, opts.markPoint.x, opts.markPoint.y);
     img = nativeImage.createFromBitmap(raw, { width: size.width, height: size.height });
   }
@@ -125,6 +137,7 @@ export async function captureScreenFrame(opts: {
     height: size.height,
     displayId: display.id,
     capturedAt: Date.now(),
+    delta,
   };
 }
 

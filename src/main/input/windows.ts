@@ -246,8 +246,37 @@ export class WindowsInputDriver implements InputDriver {
       }
       case 'type_text': {
         if (!action.text) break;
-        const safe = escapeSendKeys(action.text).replace(/'/g, "''");
-        await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${safe}')`, opts.signal);
+        const text = action.text;
+        const needsPaste = text.length > 4 || /[^\x20-\x7E]|[+^%~(){}[\]]/.test(text);
+        if (needsPaste) {
+          const b64 = Buffer.from(text, 'utf8').toString('base64');
+          await this.runPs(`
+            $hasText = $false
+            $prevClip = ''
+            try {
+              if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+                $prevClip = [System.Windows.Forms.Clipboard]::GetText()
+                $hasText = $true
+              }
+            } catch {}
+            $newText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))
+            try {
+              [System.Windows.Forms.Clipboard]::SetText($newText)
+              Start-Sleep -Milliseconds 12
+              [System.Windows.Forms.SendKeys]::SendWait('^v')
+              Start-Sleep -Milliseconds 45
+            } catch {
+              [System.Windows.Forms.SendKeys]::SendWait('${escapeSendKeys(text).replace(/'/g, "''")}')
+            } finally {
+              if ($hasText) {
+                try { [System.Windows.Forms.Clipboard]::SetText($prevClip) } catch {}
+              }
+            }
+          `, opts.signal);
+        } else {
+          const safe = escapeSendKeys(text).replace(/'/g, "''");
+          await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${safe}')`, opts.signal);
+        }
         break;
       }
       case 'press_key': {

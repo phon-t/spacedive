@@ -30,6 +30,13 @@ import {
   syncOverlayBounds,
 } from './windows';
 
+let hudWin: BrowserWindow | null = null;
+let overlayWin: BrowserWindow | null = null;
+let settingsWin: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+
+
 // Show "SpaceDive" (not the package description) in taskbar / Alt-Tab / Task Manager.
 app.setName('SpaceDive');
 // Keep the pre-rename userData folder so existing settings/keys are not orphaned.
@@ -37,13 +44,6 @@ app.setPath('userData', join(app.getPath('appData'), 'spacedive'));
 if (process.platform === 'win32') {
   app.setAppUserModelId('dev.spacedive.desktop');
 }
-
-let hudWin: BrowserWindow | null = null;
-let overlayWin: BrowserWindow | null = null;
-let settingsWin: BrowserWindow | null = null;
-let tray: Tray | null = null;
-let isQuitting = false;
-
 const hotkeys = new HotkeyManager();
 const doubleEsc = new DoubleEscapeDetector(1000);
 

@@ -212,6 +212,36 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'read_ui_tree',
+    description:
+      'Inspect the active window accessibility/UI tree (Windows UIA, macOS AX, Linux AT-SPI2) to get exact #ref IDs, roles, names, and exact OS center coordinates for buttons, inputs, menus, checkboxes, and tabs. Prefer this for zero-guesswork clicks on native controls.',
+    category: 'session',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional substring filter (e.g. "Save", "Search").' },
+      },
+    },
+  },
+  {
+    name: 'click_element',
+    description:
+      'Click an interactive control by its #ref returned from read_ui_tree (exact OS bounding box center, zero pixel guessing).',
+    category: 'computer',
+    parameters: {
+      type: 'object',
+      properties: {
+        ref: { type: 'number', description: '1-based element #ref from the latest read_ui_tree result.' },
+        clickType: {
+          type: 'string',
+          enum: ['click', 'double_click', 'right_click'],
+          description: 'Optional click type (defaults to "click").',
+        },
+      },
+      required: ['ref'],
+    },
+  },
+  {
     name: 'show_pointer',
     description: 'Place a temporary visual pointer indicator on the screen overlay.',
     category: 'overlay',
@@ -749,6 +779,12 @@ export function summarizeToolCall(call: ToolCall): string {
       return 'Inspect screen';
     case 'zoom_region':
       return `Zoom region${label} (${Math.round(clampCoord1000(a.x1))},${Math.round(clampCoord1000(a.y1))} → ${Math.round(clampCoord1000(a.x2))},${Math.round(clampCoord1000(a.y2))})`;
+    case 'read_ui_tree':
+      return typeof a.query === 'string' && a.query.trim()
+        ? `Read UI tree ("${a.query.trim()}")`
+        : 'Read UI tree';
+    case 'click_element':
+      return `Click element #${Math.round(finiteNum(a.ref, 0))}`;
     case 'finish':
       return `Done: ${String(a.summary ?? '').slice(0, 80)}`;
     default:

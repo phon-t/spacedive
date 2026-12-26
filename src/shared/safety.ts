@@ -123,7 +123,8 @@ export function assessToolCallRisk(
     call.name === 'click' ||
     call.name === 'double_click' ||
     call.name === 'right_click' ||
-    call.name === 'middle_click';
+    call.name === 'middle_click' ||
+    call.name === 'click_element';
 
   const textParts: string[] = [];
   if (typeof call.args.label === 'string') textParts.push(call.args.label);

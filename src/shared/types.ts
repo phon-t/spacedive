@@ -433,6 +433,13 @@ export interface CaptureFrame {
   displayId: string;
   capturedAt: number;
   activeWindowTitle?: string;
+  /** Optional pixel-level delta vs previous frame computed BEFORE drawing any click crosshair. */
+  delta?: {
+    changed: boolean;
+    diffRatio: number;
+    changedBox?: { x1: number; y1: number; x2: number; y2: number };
+    caretOnly?: boolean;
+  };
 }
 
 export type ConfirmDecision = 'approve' | 'approve_session' | 'deny';

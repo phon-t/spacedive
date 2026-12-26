@@ -154,7 +154,14 @@ export class MacOSInputDriver implements InputDriver {
       case 'press_key': {
         const code = MAC_KEYCODES[(action.key ?? 'enter').trim().toLowerCase()];
         if (code !== undefined) {
-          await this.runAppleScript(`tell application "System Events" to key code ${code}`, opts.signal);
+          await this.runJxa(`
+            ObjC.import('ApplicationServices');
+            const kd = $.CGEventCreateKeyboardEvent(null, ${code}, true);
+            const ku = $.CGEventCreateKeyboardEvent(null, ${code}, false);
+            $.CGEventPost($.kCGHIDEventTap, kd);
+            delay(0.015);
+            $.CGEventPost($.kCGHIDEventTap, ku);
+          `, opts.signal);
         } else {
           const safe = JSON.stringify(action.key ?? '');
           await this.runAppleScript(`tell application "System Events" to keystroke ${safe}`, opts.signal);
@@ -163,25 +170,37 @@ export class MacOSInputDriver implements InputDriver {
       }
       case 'hotkey': {
         const keys = (action.keys ?? []).map((k) => k.trim().toLowerCase());
-        const modMap: Record<string, string> = {
-          cmd: 'command down', command: 'command down', meta: 'command down', super: 'command down', win: 'command down',
-          ctrl: 'control down', control: 'control down',
-          alt: 'option down', option: 'option down',
-          shift: 'shift down',
-        };
-        const mods: string[] = [];
+        let mask = 0;
         let mainKey = '';
         for (const k of keys) {
-          if (modMap[k]) mods.push(modMap[k]);
+          if (k === 'cmd' || k === 'command' || k === 'meta' || k === 'super' || k === 'win') mask |= 0x100000;
+          else if (k === 'shift') mask |= 0x20000;
+          else if (k === 'alt' || k === 'option') mask |= 0x80000;
+          else if (k === 'ctrl' || k === 'control') mask |= 0x40000;
           else if (!mainKey) mainKey = k;
         }
-        const usingClause = mods.length > 0 ? ` using {${mods.join(', ')}}` : '';
         const code = MAC_KEYCODES[mainKey];
         if (code !== undefined) {
-          await this.runAppleScript(`tell application "System Events" to key code ${code}${usingClause}`, opts.signal);
+          await this.runJxa(`
+            ObjC.import('ApplicationServices');
+            const kd = $.CGEventCreateKeyboardEvent(null, ${code}, true);
+            const ku = $.CGEventCreateKeyboardEvent(null, ${code}, false);
+            if (${mask} > 0) {
+              $.CGEventSetFlags(kd, ${mask});
+              $.CGEventSetFlags(ku, ${mask});
+            }
+            $.CGEventPost($.kCGHIDEventTap, kd);
+            delay(0.02);
+            $.CGEventPost($.kCGHIDEventTap, ku);
+          `, opts.signal);
         } else if (mainKey) {
-          const safe = JSON.stringify(mainKey);
-          await this.runAppleScript(`tell application "System Events" to keystroke ${safe}${usingClause}`, opts.signal);
+          const mods: string[] = [];
+          if (mask & 0x100000) mods.push('command down');
+          if (mask & 0x40000) mods.push('control down');
+          if (mask & 0x80000) mods.push('option down');
+          if (mask & 0x20000) mods.push('shift down');
+          const usingClause = mods.length > 0 ? ` using {${mods.join(', ')}}` : '';
+          await this.runAppleScript(`tell application "System Events" to keystroke ${JSON.stringify(mainKey)}${usingClause}`, opts.signal);
         }
         break;
       }
