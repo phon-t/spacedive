@@ -14,6 +14,7 @@ import type {
 import { AgentLoop } from './agent/loop';
 import { SpaceDiveStore } from './agent/store';
 import { captureScreenFrame, captureZoomRegion, listDisplays, resolveDisplay } from './capture';
+import { attachProcessCrashHandlers, CrashLogger } from './crash-logger';
 import { DoubleEscapeDetector, HotkeyManager } from './hotkeys';
 import { ActionExecutor } from './input/executor';
 import { checkPermissions, openSystemPermissionSettings } from './permissions';
@@ -46,6 +47,15 @@ app.setPath('userData', join(app.getPath('appData'), 'spacedive'));
 if (process.platform === 'win32') {
   app.setAppUserModelId('dev.spacedive.desktop');
 }
+
+const crashLogger = new CrashLogger(app.getPath('userData'));
+attachProcessCrashHandlers(crashLogger);
+crashLogger.log('INFO', 'app-startup', {
+  version: app.getVersion(),
+  platform: process.platform,
+  arch: process.arch,
+  electron: process.versions.electron,
+});
 
 const hotkeys = new HotkeyManager();
 const doubleEsc = new DoubleEscapeDetector(1000);
@@ -236,11 +246,12 @@ if (!singleLock) {
       loadSession: () => store.loadSession(),
       saveSession: (session) => store.saveSession(session),
       clearSession: () => store.clearSession(),
-      captureFrame: (displayId, modelSpeed, markPoint) =>
+      captureFrame: (displayId, modelSpeed, markPoint, dragLine) =>
         captureScreenFrame({
           displayId,
           modelSpeed,
           markPoint,
+          dragLine,
           withHidden: (fn) =>
             withHiddenForCapture(store.getSettings().privacy.excludeOverlayFromCapture, fn),
         }),
@@ -316,11 +327,31 @@ if (!singleLock) {
       });
     };
 
+    let hudReloadCount = 0;
+    let overlayReloadCount = 0;
+
+    const attachCrashRecovery = (win: BrowserWindow, label: 'hud' | 'overlay') => {
+      win.webContents.on('render-process-gone', (_ev, details) => {
+        crashLogger.log('ERROR', `render-process-gone:${label}`, details);
+        if (isQuitting || details.reason === 'clean-exit') return;
+        const count = label === 'hud' ? ++hudReloadCount : ++overlayReloadCount;
+        if (count <= 3 && alive(win)) {
+          crashLogger.log('INFO', `auto-reload:${label}`, { attempt: count });
+          win.webContents.reload();
+        }
+      });
+      win.webContents.on('unresponsive', () => {
+        crashLogger.log('WARN', `renderer-unresponsive:${label}`);
+      });
+    };
+
     const attachHudLifecycle = (win: BrowserWindow) => {
       attachHudInput(win);
+      attachCrashRecovery(win, 'hud');
       win.on('show', () => refreshTrayMenu());
       win.on('hide', () => refreshTrayMenu());
       win.on('closed', () => {
+        crashLogger.log(isQuitting ? 'INFO' : 'WARN', 'hud-closed', { isQuitting });
         hudWin = null;
         // Closing the main SpaceDive window (Alt+F4 / taskbar Close) quits cleanly
         // so the invisible click-through overlay never lingers as a zombie process.
@@ -335,7 +366,11 @@ if (!singleLock) {
 
     const s = store.getSettings();
     overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture, s.preferredDisplayId);
-    overlayWin.on('closed', () => { overlayWin = null; });
+    attachCrashRecovery(overlayWin, 'overlay');
+    overlayWin.on('closed', () => {
+      crashLogger.log(isQuitting ? 'INFO' : 'WARN', 'overlay-closed', { isQuitting });
+      overlayWin = null;
+    });
     hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture, s.hudPosition);
 
     // Recreate the HUD if needed so tray/hotkey/second-instance never touch a destroyed window.
@@ -575,9 +610,15 @@ if (!singleLock) {
     });
     ipcMain.handle('sd:set-hud-interactive', (_e, interactive: boolean) => {
       // Only enable click-through forwarding on win32/darwin where Electron forwards mousemove.
-      if (alive(hudWin) && supportsPointerForwarding()) {
-        hudWin.setIgnoreMouseEvents(!interactive, { forward: true });
+      if (!alive(hudWin) || !supportsPointerForwarding()) return;
+      if (!interactive) {
+        const snap = loop.getSnapshot();
+        if (snap.pendingConfirmation || snap.taskCapReached || snap.canResume) {
+          hudWin.setIgnoreMouseEvents(false);
+          return;
+        }
       }
+      hudWin.setIgnoreMouseEvents(!interactive, { forward: true });
     });
     ipcMain.handle('sd:move-hud-by', (_e, dx: number, dy: number, commit?: boolean) => {
       if (!alive(hudWin)) return;
@@ -601,15 +642,22 @@ if (!singleLock) {
       }
     });
     ipcMain.handle('sd:quit-app', () => {
+      crashLogger.log('INFO', 'quit-requested-ipc');
       isQuitting = true;
       app.quit();
     });
 
+    app.on('child-process-gone', (_ev, details) => {
+      crashLogger.log('WARN', 'child-process-gone', details);
+    });
+
     app.on('before-quit', () => {
+      crashLogger.log('INFO', 'before-quit', { isQuitting });
       isQuitting = true;
     });
 
     app.on('will-quit', () => {
+      crashLogger.log('INFO', 'will-quit');
       isQuitting = true;
       hotkeys.unregisterAll();
       if (tray && !tray.isDestroyed()) tray.destroy();
@@ -627,6 +675,7 @@ if (!singleLock) {
   });
 
   app.on('window-all-closed', () => {
+    crashLogger.log('INFO', 'window-all-closed', { isQuitting });
     app.quit();
   });
 }

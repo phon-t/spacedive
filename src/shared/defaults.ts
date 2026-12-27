@@ -296,7 +296,8 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   },
   usage: {
     maxSessionMinutes: 60,
-    maxStepsPerTask: 40,
+    // 0 = unlimited steps per task (users can still set a custom cap in Settings).
+    maxStepsPerTask: 0,
     warnThreshold: 0.8,
   },
   privacy: {

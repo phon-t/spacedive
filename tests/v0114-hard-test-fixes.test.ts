@@ -309,15 +309,14 @@ describe('v0.1.14 hard-test fixes', () => {
 
     const sameScroll = { id: 's', name: 'scroll', args: { x: 950, y: 500, dy: 5 } };
     expect(g.recordAction(sameScroll, { ok: false, visualChanged: false }).warning).toBeUndefined();
-    expect(g.recordAction(sameScroll, { ok: false, visualChanged: false }).warning).toBeUndefined();
-    expect(g.recordAction(sameScroll, { ok: false, visualChanged: false }).warning).toMatch(/LOOP WARNING/i);
+    expect(g.recordAction(sameScroll, { ok: false, visualChanged: false }).warning).toMatch(/NO-PROGRESS WARNING/i);
     expect(g.recordAction(sameScroll, { ok: false, visualChanged: false }).shouldPause).toBe(true);
 
     g.reset();
     const gpuCall = { id: 'g1', name: 'type_text', args: { text: 'chrome://gpu' } };
-    g.recordAction(gpuCall, { ok: true, visualChanged: true });
-    g.recordAction({ id: 'g2', name: 'type_text', args: { text: 'open devtools' } }, { ok: false, visualChanged: false });
-    const v = g.recordAction({ id: 'g3', name: 'type_text', args: { text: 'ps aux | grep chrome' } }, { ok: false, visualChanged: false });
-    expect(v.warning).toMatch(/debugging browser internals/i);
+    expect(g.recordAction(gpuCall, { ok: true, visualChanged: true }).warning).toMatch(/STRATEGY CHECK/i);
+    const v = g.recordAction({ id: 'g2', name: 'type_text', args: { text: 'open devtools' } }, { ok: false, visualChanged: false });
+    expect(v.shouldPause).toBe(true);
+    expect(v.warning).toMatch(/debugging detour/i);
   });
 });

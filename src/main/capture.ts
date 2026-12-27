@@ -4,6 +4,7 @@ import type { CaptureFrame, DisplayInfo, ModelSpeed } from '../shared/types';
 import {
   overlayClickMarkerBGRA,
   overlayCoordinateGridBGRA,
+  overlayDragMarkerBGRA,
   type ZoomRegion1000,
 } from './agent/grounding';
 import { computeBitmapDelta, type RawBitmapFrame } from './agent/visual-proof';
@@ -96,6 +97,7 @@ export async function captureScreenFrame(opts: {
   displayId?: string;
   modelSpeed: ModelSpeed;
   markPoint?: { x: number; y: number };
+  dragLine?: { x1: number; y1: number; x2: number; y2: number };
   withHidden?: <T>(fn: () => Promise<T>) => Promise<T>;
 }): Promise<CaptureFrame> {
   const display = resolveDisplay(opts.displayId);
@@ -125,7 +127,18 @@ export async function captureScreenFrame(opts: {
     bgra: Uint8Array.from(raw),
   });
 
-  if (opts.markPoint) {
+  if (opts.dragLine) {
+    overlayDragMarkerBGRA(
+      raw,
+      size.width,
+      size.height,
+      opts.dragLine.x1,
+      opts.dragLine.y1,
+      opts.dragLine.x2,
+      opts.dragLine.y2,
+    );
+    img = nativeImage.createFromBitmap(raw, { width: size.width, height: size.height });
+  } else if (opts.markPoint) {
     overlayClickMarkerBGRA(raw, size.width, size.height, opts.markPoint.x, opts.markPoint.y);
     img = nativeImage.createFromBitmap(raw, { width: size.width, height: size.height });
   }

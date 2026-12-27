@@ -153,6 +153,8 @@ export interface UsageBudgetConfig {
   maxStepsPerTask: number;
   /** Warn when reaching this fraction of the budget (0..1). */
   warnThreshold: number;
+  /** Internal one-time migration marker removing legacy 40-step task limit. */
+  unlimitedTaskStepsV2Applied?: boolean;
 }
 
 export interface PrivacyConfig {

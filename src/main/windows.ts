@@ -175,13 +175,20 @@ export function createSettingsWindow(): BrowserWindow {
 }
 
 export function resizeHudHeight(win: BrowserWindow, heightPx: number): void {
-  if (win.isDestroyed()) return;
+  if (!win || win.isDestroyed()) return;
   const clampedH = Math.max(56, Math.min(520, Math.round(heightPx)));
   const b = win.getBounds();
-  if (Math.abs(b.height - clampedH) <= 1) return;
-  // On Windows/Electron, non-resizable transparent windows can keep stale hit-test
-  // bounds when using setSize(); setBounds with explicit minHeight=1 + temporary
-  // resizable toggle guarantees the OS hit-test region shrinks back cleanly.
+  // Ignore tiny 1–3px layout oscillations that cause visible HUD jitter.
+  if (Math.abs(b.height - clampedH) <= 3) return;
+  if (process.platform === 'linux') {
+    // On X11/XFCE software-rendered desktops, toggling setResizable on every ResizeObserver
+    // tick causes frame flicker and occasional compositor instability.
+    win.setMinimumSize(1, 1);
+    win.setBounds({ x: b.x, y: b.y, width: b.width, height: clampedH }, false);
+    return;
+  }
+  // On Windows/macOS, non-resizable transparent windows can keep stale hit-test
+  // bounds when using setSize(); setBounds with temporary resizable toggle shrinks cleanly.
   win.setMinimumSize(1, 1);
   win.setResizable(true);
   win.setBounds({ x: b.x, y: b.y, width: b.width, height: clampedH }, false);

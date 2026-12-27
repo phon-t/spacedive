@@ -18,6 +18,7 @@ const BUILTIN_RISK_RULES: RiskRule[] = [
     ],
     clickOnlyPatterns: [/\b(delete|trash|erase|remove\s+forever|discard)\b/i],
     hotkeySets: [
+      ['delete'],
       ['shift', 'delete'],
       ['cmd', 'shift', 'backspace'],
       ['cmd', 'backspace'],

@@ -25,6 +25,7 @@ export class ActionExecutor {
   readonly mockDriver = new MockInputDriver();
   private lastPlacedPx: { x: number; y: number } | null = null;
   private lastPlacedAt = 0;
+  private lastGraceMs = 450;
   private driftStrikeCount = 0;
   private lastX = 0.5;
   private lastY = 0.5;
@@ -57,6 +58,7 @@ export class ActionExecutor {
   resetCursorBaseline(): void {
     this.lastPlacedPx = null;
     this.lastPlacedAt = 0;
+    this.lastGraceMs = 450;
     this.driftStrikeCount = 0;
   }
 
@@ -86,14 +88,14 @@ export class ActionExecutor {
 
   /**
    * Robust human-input priority check that prevents false pauses from DPI rounding,
-   * edge clamping, or trackpad micro-jitter:
-   * - Respects a 400ms settle grace window after SpaceDive places the mouse
-   * - Compares against the ACTUAL OS cursor read right after placement
+   * edge clamping, drag settle lag, or trackpad micro-jitter:
+   * - Respects a 450ms settle grace window (900ms after drags) after SpaceDive places the mouse
+   * - Compares against the ACTUAL OS cursor read after postActionDelayMs
    * - Requires 2 consecutive drift samples (> thresholdPx) OR a decisive jump (> 130px)
    */
   private checkHumanTakeover(thresholdPx = 72): boolean {
     if (!this.lastPlacedPx || !this.hooks.getPhysicalCursor) return false;
-    if (Date.now() - this.lastPlacedAt < 400) return false;
+    if (Date.now() - this.lastPlacedAt < this.lastGraceMs) return false;
     const current = this.hooks.getPhysicalCursor();
     if (!current) return false;
 
@@ -195,8 +197,10 @@ export class ActionExecutor {
       dragDurationMs: profile.dragDurationMs,
     });
 
-    // Record baseline ONLY after successful execution, using the ACTUAL OS cursor reading
-    // so DPI scaling / edge clamping never falsely triggers "mouse moved" takeover.
+    await sleepAbortable(profile.postActionDelayMs, options.signal);
+
+    // Record baseline AFTER postActionDelayMs settles, using the ACTUAL OS cursor reading
+    // so DPI scaling, X11 drag latency, or edge clamping never falsely triggers "mouse moved".
     if (isPointerAction) {
       const finalX = action.type === 'drag' ? action.endX ?? action.x! : action.x!;
       const finalY = action.type === 'drag' ? action.endY ?? action.y! : action.y!;
@@ -207,13 +211,10 @@ export class ActionExecutor {
         const actualCursor = this.hooks.getPhysicalCursor?.();
         this.lastPlacedPx = actualCursor ?? normToDisplayPx(finalX, finalY, display);
         this.lastPlacedAt = Date.now();
+        this.lastGraceMs = action.type === 'drag' ? 900 : 450;
         this.driftStrikeCount = 0;
       }
-    }
 
-    await sleepAbortable(profile.postActionDelayMs, options.signal);
-
-    if (isPointerAction) {
       this.hooks.onCursorUpdate?.({
         visible: true,
         x: this.lastX,

@@ -68,6 +68,7 @@ export interface AgentLoopDeps {
     displayId: string | undefined,
     modelSpeed: ModelSpeed,
     markPoint?: { x: number; y: number },
+    dragLine?: { x1: number; y1: number; x2: number; y2: number },
   ) => Promise<CaptureFrame>;
   captureRegion?: (
     displayId: string | undefined,
@@ -846,13 +847,14 @@ export class AgentLoop {
       return;
     }
 
-    // Start fresh LLM context & per-task step budget after a finished, denied, aborted, or failed task.
+    // Start fresh LLM context, per-task step budget, and task-scoped safety approvals.
     if (this.taskEnded) {
       this.messages = [];
       this.taskStepCount = 0;
       this.extraTaskSteps = 0;
       this.taskCapReached = false;
       this.budgetWarning = undefined;
+      this.sessionAllowedCategories.clear();
       this.loopGuard.reset();
       this.taskEnded = false;
     }
@@ -1177,7 +1179,9 @@ export class AgentLoop {
               }
               if ((this.state as SessionState) === 'paused') {
                 finished = true;
-                this.taskEnded = true;
+                if (!this.canResume) {
+                  this.taskEnded = true;
+                }
                 break;
               }
               // Guard against blind chained menu clicks (e.g. clicking a submenu before confirming it opened).
@@ -1726,15 +1730,31 @@ export class AgentLoop {
           computerAction.type === 'middle_click') &&
         computerAction.x !== undefined &&
         computerAction.y !== undefined;
+      const isDragLike =
+        computerAction.type === 'drag' &&
+        computerAction.x !== undefined &&
+        computerAction.y !== undefined &&
+        computerAction.endX !== undefined &&
+        computerAction.endY !== undefined;
       const markPoint = isClickLike
         ? { x: computerAction.x!, y: computerAction.y! }
+        : undefined;
+      const dragLine = isDragLike
+        ? {
+            x1: computerAction.x!,
+            y1: computerAction.y!,
+            x2: computerAction.endX!,
+            y2: computerAction.endY!,
+          }
         : undefined;
 
       const prevB64 = this.lastFrameBase64;
       let frame: CaptureFrame | undefined;
       if (!skipPostCapture) {
         try {
-          frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
+          frame = dragLine
+            ? await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint, dragLine)
+            : await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
           if (frame?.base64) this.lastFrameBase64 = frame.base64;
         } catch {
           // Optional post-action frame
@@ -1742,12 +1762,14 @@ export class AgentLoop {
       }
 
       const delta =
-        isClickLike && frame
+        (isClickLike || isDragLike) && frame
           ? frame.delta ?? computeEncodedFrameDelta(prevB64, frame.base64)
           : undefined;
       let proofNote = '';
       if (delta && !delta.changed && !settings.dryRun) {
-        proofNote = ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
+        proofNote = isDragLike
+          ? ' Warning: no visual change detected after this drag — confirm the active drawing tool and coordinates before retrying (max 1 corrective retry).'
+          : ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
         this.groundingCache.invalidate();
       } else if (delta?.changed && delta.changedBox) {
         proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
@@ -1766,8 +1788,9 @@ export class AgentLoop {
         this.emit();
       }
 
-      const verifyNote =
-        markPoint && frame
+      const verifyNote = dragLine && frame
+        ? ` Verify the emerald start dot (${Math.round(dragLine.x1 * 1000)}, ${Math.round(dragLine.y1 * 1000)}) → magenta end crosshair (${Math.round(dragLine.x2 * 1000)}, ${Math.round(dragLine.y2 * 1000)}) drew the intended shape/tool; allow at most 1 corrective retry before moving on or asking the user.`
+        : markPoint && frame
           ? ` Verify the magenta crosshair at (${Math.round(markPoint.x * 1000)}, ${Math.round(markPoint.y * 1000)}) hit the intended element; if off-target, adjust directly from the marker.`
           : '';
 

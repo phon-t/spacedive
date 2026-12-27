@@ -150,7 +150,18 @@ export class SpaceDiveStore {
             confirmNoTimeoutV2Applied: true,
             sessionAllowedCategories: [],
           },
-          usage: { ...DEFAULT_SETTINGS.usage, ...(raw.settings.usage ?? {}) },
+          usage: {
+            ...DEFAULT_SETTINGS.usage,
+            ...(raw.settings.usage ?? {}),
+            maxStepsPerTask: raw.settings.usage?.unlimitedTaskStepsV2Applied
+              ? (typeof raw.settings.usage.maxStepsPerTask === 'number'
+                  ? raw.settings.usage.maxStepsPerTask
+                  : 0)
+              : (raw.settings.usage?.maxStepsPerTask === 40
+                  ? 0
+                  : (raw.settings.usage?.maxStepsPerTask ?? 0)),
+            unlimitedTaskStepsV2Applied: true,
+          },
           privacy: {
             ...DEFAULT_SETTINGS.privacy,
             ...(raw.settings.privacy ?? {}),
@@ -302,11 +313,14 @@ export class SpaceDiveStore {
         ? {
             ...this.settings.safety,
             ...patch.safety,
+            sessionAllowedCategories: [],
             mouseTakeoverOffV2Applied: true,
             confirmNoTimeoutV2Applied: true,
           }
         : this.settings.safety,
-      usage: patch.usage ? { ...this.settings.usage, ...patch.usage } : this.settings.usage,
+      usage: patch.usage
+        ? { ...this.settings.usage, ...patch.usage, unlimitedTaskStepsV2Applied: true }
+        : this.settings.usage,
       privacy: patch.privacy
         ? { ...this.settings.privacy, ...patch.privacy, screenShareDefaultV2Applied: true }
         : this.settings.privacy,

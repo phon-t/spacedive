@@ -260,3 +260,42 @@ export function overlayClickMarkerBGRA(
     blendPixelBGRA(buf, width, height, ox, oy, 255, 255, 255, 0.85);
   }
 }
+
+/**
+ * Draws a start dot (emerald), connecting line, and end crosshair (magenta) onto
+ * an in-memory BGRA frame so the model can verify drag endpoints immediately.
+ */
+export function overlayDragMarkerBGRA(
+  buf: Uint8Array,
+  width: number,
+  height: number,
+  x1Norm: number,
+  y1Norm: number,
+  x2Norm: number,
+  y2Norm: number,
+): void {
+  const x1 = Math.round(Math.max(0, Math.min(1, x1Norm)) * (width - 1));
+  const y1 = Math.round(Math.max(0, Math.min(1, y1Norm)) * (height - 1));
+  const x2 = Math.round(Math.max(0, Math.min(1, x2Norm)) * (width - 1));
+  const y2 = Math.round(Math.max(0, Math.min(1, y2Norm)) * (height - 1));
+
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  const steps = Math.max(1, Math.ceil(dist));
+  for (let i = 0; i <= steps; i++) {
+    if ((i & 7) >= 5) continue; // dashed line
+    const lx = Math.round(x1 + ((x2 - x1) * i) / steps);
+    const ly = Math.round(y1 + ((y2 - y1) * i) / steps);
+    blendPixelBGRA(buf, width, height, lx, ly, 16, 185, 129, 0.88);
+    blendPixelBGRA(buf, width, height, lx, ly + 1, 0, 0, 0, 0.45);
+  }
+  // Start dot (emerald)
+  for (let dy = -5; dy <= 5; dy++) {
+    for (let dx = -5; dx <= 5; dx++) {
+      if (dx * dx + dy * dy <= 25) {
+        blendPixelBGRA(buf, width, height, x1 + dx, y1 + dy, 16, 185, 129, 0.95);
+      }
+    }
+  }
+  // End crosshair (magenta)
+  overlayClickMarkerBGRA(buf, width, height, x2Norm, y2Norm);
+}

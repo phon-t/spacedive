@@ -94,10 +94,19 @@ export function HudApp() {
 
   snapRef.current = snap;
 
+  const lastSentHeightRef = useRef<number>(0);
+  const resizeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const syncHudHeight = useCallback(() => {
     if (!isElectronEnv || !shellRef.current) return;
-    const rect = shellRef.current.getBoundingClientRect();
-    void spaceDive.setHudHeight(Math.ceil(rect.height + 20));
+    if (resizeDebounceRef.current) clearTimeout(resizeDebounceRef.current);
+    resizeDebounceRef.current = setTimeout(() => {
+      if (!shellRef.current) return;
+      const nextH = Math.ceil(shellRef.current.getBoundingClientRect().height + 20);
+      if (Math.abs(nextH - lastSentHeightRef.current) <= 3) return;
+      lastSentHeightRef.current = nextH;
+      void spaceDive.setHudHeight(nextH);
+    }, 55);
   }, []);
 
   useEffect(() => {
@@ -176,6 +185,7 @@ export function HudApp() {
       if (escTimerRef.current) clearTimeout(escTimerRef.current);
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
       if (shrinkTimerRef.current) clearTimeout(shrinkTimerRef.current);
+      if (resizeDebounceRef.current) clearTimeout(resizeDebounceRef.current);
       audioRef.current?.dispose();
     };
   }, []);
@@ -772,6 +782,7 @@ export function HudApp() {
             <button
               type="button"
               className="sd-btn-subtle"
+              title="Allow this risk category for the current task only (resets on next task, /new, and restart)"
               onClick={() =>
                 void spaceDive.resolveConfirmation(
                   snap.pendingConfirmation!.id,
@@ -779,7 +790,7 @@ export function HudApp() {
                 )
               }
             >
-              Allow session
+              Allow this task
             </button>
             <button
               type="button"

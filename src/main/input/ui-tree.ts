@@ -285,7 +285,8 @@ print(json.dumps({"title": title, "items": items}))
       platform: 'linux',
       windowTitle: '',
       elements: [],
-      message: 'Linux AT-SPI2 UI tree is unavailable (install python3-pyatspi). Use zoom_region or pixel click instead.',
+      message:
+        'Linux AT-SPI2 UI tree is unavailable (python3-pyatspi is not installed). Install it with: Debian/Ubuntu/XFCE: `sudo apt install -y python3-pyatspi gir1.2-atspi-2.0 at-spi2-core` · Fedora: `sudo dnf install -y python3-pyatspi` · Arch: `sudo pacman -S python-pyatspi`. Falling back to zoom_region / pixel clicks for now.',
     };
   }
   const elements = normalizeElements(parsed.items ?? [], display, false, 60);

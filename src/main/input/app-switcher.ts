@@ -282,7 +282,7 @@ async function focusAppLinux(
   return {
     ok: false,
     message: launchIfMissing
-      ? `Could not find or launch "${query}".`
+      ? `App "${query}" is not installed on this system (no desktop entry or executable found). Do NOT open a terminal to hunt for it — inform the user and suggest an alternative (e.g. a web app in the browser or another installed app).`
       : `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.`,
   };
 }
