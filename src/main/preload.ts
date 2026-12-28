@@ -61,6 +61,8 @@ const api: SpaceDiveAPI = {
   setHudExpanded: (expanded: boolean) => ipcRenderer.invoke('sd:set-hud-expanded', expanded),
   setHudHeight: (heightPx: number) => ipcRenderer.invoke('sd:set-hud-height', heightPx),
   setHudInteractive: (interactive: boolean) => ipcRenderer.invoke('sd:set-hud-interactive', interactive),
+  startHudDrag: () => ipcRenderer.send('sd:hud-drag-start'),
+  endHudDrag: (commit = true) => ipcRenderer.send('sd:hud-drag-end', commit),
   moveHudBy: (dx: number, dy: number, commit?: boolean) => ipcRenderer.invoke('sd:move-hud-by', dx, dy, commit),
   resetHudPosition: () => ipcRenderer.invoke('sd:reset-hud-position'),
   quitApp: () => ipcRenderer.invoke('sd:quit-app'),

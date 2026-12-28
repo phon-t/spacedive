@@ -166,6 +166,7 @@ export function HudApp() {
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragMovedRef = useRef(false);
+  const isDraggingRef = useRef(false);
   const voiceErrorLockRef = useRef(false);
   const lastEscRef = useRef(0);
   const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -556,6 +557,7 @@ export function HudApp() {
   const autoCollapse = hudAppearance.autoCollapse !== false;
   const barOpen =
     !autoCollapse ||
+    isDragging ||
     hovered ||
     expanded ||
     inputFocused ||
@@ -580,48 +582,97 @@ export function HudApp() {
     if (e.button !== 0) return;
     if (!allowOnInteractive) {
       const target = e.target as HTMLElement | null;
-      if (target && target.closest('button, input, textarea, select, form a')) return;
+      if (target && target.closest('button, input, textarea, select, form, a')) return;
     }
-    const startX = e.screenX;
-    const startY = e.screenY;
-    let lastX = e.screenX;
-    let lastY = e.screenY;
+    // Prevent Chromium text selection / ghost drag images while dragging the floating bar.
+    e.preventDefault();
+
+    const captureTarget = e.currentTarget as HTMLElement | null;
+    const pointerId = e.pointerId;
+    try {
+      captureTarget?.setPointerCapture?.(pointerId);
+    } catch {
+      // Ignore synthetic events without active pointerId
+    }
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startScreenX = e.screenX;
+    const startScreenY = e.screenY;
+    const basePreviewOffset = { ...previewOffset };
     let moved = false;
+    let rafId: number | null = null;
+    let pendingPreviewPos: { x: number; y: number } | null = null;
     dragMovedRef.current = false;
+    isDraggingRef.current = true;
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (isElectronEnv) void spaceDive.setHudInteractive(true);
 
     const onMove = (ev: PointerEvent) => {
-      const dx = ev.screenX - lastX;
-      const dy = ev.screenY - lastY;
-      lastX = ev.screenX;
-      lastY = ev.screenY;
-      if (!moved && Math.hypot(ev.screenX - startX, ev.screenY - startY) > 4) {
+      const totalDist = Math.hypot(ev.screenX - startScreenX, ev.screenY - startScreenY);
+      if (!moved && totalDist > 4) {
         moved = true;
         dragMovedRef.current = true;
         setIsDragging(true);
-        if (isElectronEnv) void spaceDive.setHudInteractive(true);
-      }
-      if (moved && (dx !== 0 || dy !== 0)) {
         if (isElectronEnv) {
-          void spaceDive.moveHudBy(dx, dy, false);
-        } else {
-          setPreviewOffset((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+          if (spaceDive.startHudDrag) {
+            // Native 120Hz cursor-anchored drag in main process (zero IPC lag / zero DPI drift).
+            spaceDive.startHudDrag();
+          } else {
+            void spaceDive.moveHudBy(ev.screenX - startScreenX, ev.screenY - startScreenY, false);
+          }
+        }
+      }
+      if (moved && !isElectronEnv) {
+        pendingPreviewPos = {
+          x: basePreviewOffset.x + (ev.clientX - startClientX),
+          y: basePreviewOffset.y + (ev.clientY - startClientY),
+        };
+        if (rafId === null) {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            if (pendingPreviewPos) {
+              setPreviewOffset(pendingPreviewPos);
+            }
+          });
         }
       }
     };
 
-    const onUp = () => {
+    const cleanup = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
+      try {
+        if (captureTarget?.hasPointerCapture?.(pointerId)) {
+          captureTarget.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      isDraggingRef.current = false;
       setIsDragging(false);
       if (moved && isElectronEnv) {
-        void spaceDive.moveHudBy(0, 0, true);
+        if (spaceDive.endHudDrag) {
+          spaceDive.endHudDrag(true);
+        } else {
+          void spaceDive.moveHudBy(0, 0, true);
+        }
       }
     };
 
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   };
 
   const handleShellEnter = () => {
@@ -631,9 +682,10 @@ export function HudApp() {
   };
 
   const handleShellLeave = () => {
-    if (isDragging) return;
+    if (isDraggingRef.current || isDragging) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
+      if (isDraggingRef.current) return;
       setHovered(false);
     }, 240);
     if (isElectronEnv) void spaceDive.setHudInteractive(false);

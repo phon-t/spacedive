@@ -41,17 +41,97 @@ export function getDefaultHudPosition(width: number): { x: number; y: number } {
   };
 }
 
+export function computeAnchoredHudPosition(
+  cursor: { x: number; y: number },
+  grabOffset: { x: number; y: number },
+  size: { width: number; height: number },
+): { x: number; y: number } {
+  return clampHudPosition(
+    cursor.x - grabOffset.x,
+    cursor.y - grabOffset.y,
+    size.width,
+    size.height,
+  );
+}
+
+/**
+ * Native-grade cursor-anchored HUD drag tracker.
+ * Reads Electron's DIP cursor position directly at ~120Hz (8ms) and calls win.setPosition()
+ * instead of incremental renderer dx/dy + async invoke + setBounds(). Eliminates:
+ * - IPC queue lag & rubber-banding on high-polling mice
+ * - Windows fractional-DPI setBounds() 1px size-creep
+ * - Pointer-escape stalls when moving fast outside the narrow 40px HUD window
+ */
+export class HudDragTracker {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private grabOffset: { x: number; y: number } | null = null;
+  private size: { width: number; height: number } = { width: 480, height: 64 };
+  private lastPos: { x: number; y: number } | null = null;
+  private activeWin: BrowserWindow | null = null;
+
+  get isDragging(): boolean {
+    return this.timer !== null;
+  }
+
+  start(win: BrowserWindow): void {
+    this.stop(false);
+    if (!win || win.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const b = win.getBounds();
+    this.activeWin = win;
+    this.size = { width: b.width, height: b.height };
+    this.grabOffset = { x: cursor.x - b.x, y: cursor.y - b.y };
+    this.lastPos = { x: b.x, y: b.y };
+    // Never allow click-through forwarding to steal focus mid-drag.
+    win.setIgnoreMouseEvents(false);
+
+    this.timer = setInterval(() => {
+      this.tick();
+    }, 8);
+  }
+
+  private tick(): void {
+    const win = this.activeWin;
+    if (!win || win.isDestroyed() || !this.grabOffset) {
+      this.stop(false);
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const next = computeAnchoredHudPosition(cursor, this.grabOffset, this.size);
+    if (this.lastPos && next.x === this.lastPos.x && next.y === this.lastPos.y) {
+      return;
+    }
+    this.lastPos = next;
+    // setPosition moves (x, y) only — never mutates width/height or triggers Windows DPI setBounds drift.
+    win.setPosition(next.x, next.y, false);
+  }
+
+  stop(syncFinal = true): { x: number; y: number } | null {
+    if (syncFinal && this.timer) {
+      this.tick();
+    }
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    const finalPos = this.lastPos ? { ...this.lastPos } : null;
+    this.grabOffset = null;
+    this.activeWin = null;
+    return finalPos;
+  }
+}
+
 export function moveHudWindowBy(win: BrowserWindow, dx: number, dy: number): { x: number; y: number } {
   const b = win.getBounds();
   const next = clampHudPosition(b.x + dx, b.y + dy, b.width, b.height);
-  win.setBounds({ x: next.x, y: next.y, width: b.width, height: b.height }, false);
+  win.setPosition(next.x, next.y, false);
   return next;
 }
 
 export function resetHudWindowPosition(win: BrowserWindow): { x: number; y: number } {
   const b = win.getBounds();
   const def = getDefaultHudPosition(b.width);
-  win.setBounds({ x: def.x, y: def.y, width: b.width, height: b.height }, false);
+  win.setPosition(def.x, def.y, false);
   return def;
 }
 

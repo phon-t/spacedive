@@ -27,6 +27,7 @@ import {
   createHudWindow,
   createOverlayWindow,
   createSettingsWindow,
+  HudDragTracker,
   moveHudWindowBy,
   resetHudWindowPosition,
   resizeHudHeight,
@@ -566,13 +567,21 @@ if (!singleLock) {
         }
       }
     });
+    const hudDrag = new HudDragTracker();
+
     ipcMain.handle('sd:set-hud-height', (_e, heightPx: number) => {
+      // Never resize while dragging — prevents DWM reflow fighting cursor tracking.
+      if (hudDrag.isDragging) return;
       if (alive(hudWin)) resizeHudHeight(hudWin, heightPx);
     });
     ipcMain.handle('sd:set-hud-interactive', (_e, interactive: boolean) => {
       // Only enable click-through forwarding on win32/darwin where Electron forwards mousemove.
       if (!alive(hudWin) || !supportsPointerForwarding()) return;
       if (!interactive) {
+        if (hudDrag.isDragging) {
+          hudWin.setIgnoreMouseEvents(false);
+          return;
+        }
         const snap = loop.getSnapshot();
         if (snap.pendingConfirmation || snap.taskCapReached || snap.canResume) {
           hudWin.setIgnoreMouseEvents(false);
@@ -580,6 +589,21 @@ if (!singleLock) {
         }
       }
       hudWin.setIgnoreMouseEvents(!interactive, { forward: true });
+    });
+    ipcMain.on('sd:hud-drag-start', () => {
+      if (alive(hudWin)) {
+        hudDrag.start(hudWin);
+      }
+    });
+    ipcMain.on('sd:hud-drag-end', (_e, commit = true) => {
+      const finalPos = hudDrag.stop(true);
+      if (commit && finalPos) {
+        try {
+          store.updateSettings({ hudPosition: finalPos });
+        } catch {
+          // Non-fatal: position stays applied for this session even on read-only profiles
+        }
+      }
     });
     ipcMain.handle('sd:move-hud-by', (_e, dx: number, dy: number, commit?: boolean) => {
       if (!alive(hudWin)) return;
@@ -594,6 +618,7 @@ if (!singleLock) {
       }
     });
     ipcMain.handle('sd:reset-hud-position', () => {
+      hudDrag.stop(false);
       if (!alive(hudWin)) return;
       resetHudWindowPosition(hudWin);
       try {

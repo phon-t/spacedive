@@ -491,7 +491,7 @@ describe('SpaceDive v3 audit fixes & Benson-inspired upgrades', () => {
   });
 
   describe('8. README Download & Benson-inspired PrivacyShield + instant commands', () => {
-    it('restores README Download to Setup + portable current version (0.2.0) and documents parked mode', () => {
+    it('restores README Download to Setup + portable current version (0.2.1) and documents parked mode', () => {
       const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
       const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
       expect(readme).toContain(`SpaceDive-Setup-${pkg.version}.exe`);
@@ -516,6 +516,21 @@ describe('SpaceDive v3 audit fixes & Benson-inspired upgrades', () => {
       expect(parseInstantCommand('tile left')).toEqual(expect.objectContaining({ kind: 'hotkey' }));
       expect(parseInstantCommand('new tab')).toEqual(expect.objectContaining({ kind: 'hotkey' }));
       expect(parseInstantCommand('close tab')).toEqual(expect.objectContaining({ kind: 'hotkey' }));
+    });
+
+    it('uses 120Hz cursor-anchored setPosition dragging with pointer capture and drag-lock guards', () => {
+      const winSrc = readFileSync(join(ROOT, 'src/main/windows.ts'), 'utf8');
+      const appSrc = readFileSync(join(ROOT, 'src/renderer/hud/App.tsx'), 'utf8');
+      const idxSrc = readFileSync(join(ROOT, 'src/main/index.ts'), 'utf8');
+
+      expect(winSrc).toContain('class HudDragTracker');
+      expect(winSrc).toContain('screen.getCursorScreenPoint()');
+      expect(winSrc).toContain('win.setPosition(next.x, next.y, false)');
+      expect(appSrc).toContain('setPointerCapture');
+      expect(appSrc).toContain('isDraggingRef.current = true');
+      expect(appSrc).toContain('spaceDive.startHudDrag()');
+      expect(idxSrc).toContain("ipcMain.on('sd:hud-drag-start'");
+      expect(idxSrc).toContain('if (hudDrag.isDragging) return;');
     });
   });
 });

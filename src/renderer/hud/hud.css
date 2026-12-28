@@ -119,9 +119,23 @@
   animation: sd-orb-spin 1.15s linear infinite;
 }
 
+.sd-hud-shell.is-dragging {
+  transition: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .sd-hud-shell.is-dragging .sd-orb-dock,
 .sd-hud-shell.is-dragging .sd-orb-handle {
   cursor: grabbing !important;
+}
+
+.sd-orb-dock,
+.sd-orb-handle,
+.sd-hud-bar {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
 }
 
 .sd-mascot-dock {
