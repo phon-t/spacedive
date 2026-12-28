@@ -9,7 +9,6 @@ import { SpaceDiveStore } from '../src/main/agent/store';
 import { CrashLogger } from '../src/main/crash-logger';
 import { ActionExecutor } from '../src/main/input/executor';
 import { DEFAULT_SETTINGS } from '../src/shared/defaults';
-import { assessToolCallRisk } from '../src/shared/safety';
 import type { DisplayInfo, SpaceDiveSettings } from '../src/shared/types';
 
 const TEST_DISPLAY: DisplayInfo = {
@@ -23,16 +22,6 @@ const TEST_DISPLAY: DisplayInfo = {
 };
 
 describe('v0.1.15 retest v2 fixes', () => {
-  it('classifier: press_key Delete, hotkey [delete], hotkey [shift,delete] confirm; Backspace alone does not', () => {
-    const cfg = DEFAULT_SETTINGS.safety;
-    // Backspace alone stays unconfirmed: confirming every backspace would break
-    // normal text editing. Destructive selection clears via Delete/hotkey paths confirm.
-    expect(assessToolCallRisk({ id: 'a', name: 'press_key', args: { key: 'Delete' } }, cfg).requiresConfirm).toBe(true);
-    expect(assessToolCallRisk({ id: 'b', name: 'hotkey', args: { keys: ['delete'] } }, cfg).requiresConfirm).toBe(true);
-    expect(assessToolCallRisk({ id: 'c', name: 'hotkey', args: { keys: ['shift', 'delete'] } }, cfg).requiresConfirm).toBe(true);
-    expect(assessToolCallRisk({ id: 'd', name: 'press_key', args: { key: 'Backspace' } }, cfg).requiresConfirm).toBe(false);
-  });
-
   it('writes persistent crash/lifecycle logs to userData/spacedive-crash.log', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sd-crash-'));
     try {

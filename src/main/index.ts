@@ -80,67 +80,29 @@ function resetOverlayClickThrough(): void {
 
 const sleepMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-let captureHideDepth = 0;
-let captureHideQueue: Promise<unknown> = Promise.resolve();
-
 /**
- * Hides SpaceDive's HUD and overlay windows internally while SpaceDive captures a
- * screenshot for the AI model — EVEN when `excludeOverlayFromCapture` is false so
- * friends can still see SpaceDive in Discord/Zoom/Meet screen shares.
+ * Zero-blink capture wrapper:
+ * Previously, toggling setContentProtection(true/false) or setOpacity(0/1) on EVERY
+ * screenshot capture forced Windows DWM and macOS WindowServer to reallocate transparent
+ * backing surfaces multiple times per second, causing severe screen blinking.
+ *
+ * Instead:
+ * - When `excludeOverlayFromCapture` is true, `setContentProtection(true)` is set statically
+ *   at window creation (OS-level WDA_EXCLUDEFROMCAPTURE / NSWindowSharingNone, 0ms, 0 blink).
+ * - When `excludeOverlayFromCapture` is false (visible in screen shares), we NEVER strobe
+ *   setContentProtection or setOpacity per frame! The model prompt already knows to ignore
+ *   SpaceDive's compact top pill and active overlay annotations.
  */
 function withHiddenForCapture<T>(
-  excludeAlways: boolean,
+  _excludeAlways: boolean,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (excludeAlways) return fn();
-  const run = async (): Promise<T> => {
-    const isLinux = process.platform === 'linux';
-    const wins = [hudWin, overlayWin].filter((w): w is BrowserWindow => {
-      if (!alive(w) || !w.isVisible()) return false;
-      // On software-rendered Linux (e.g. XFCE VM), strobing setOpacity(0/1) on the slim
-      // floating HUD causes visible flicker every step. Only hide overlayWin or an expanded HUD.
-      if (isLinux && w === hudWin && w.getBounds().height <= 140) return false;
-      return true;
-    });
-    const useOpacityFallback = isLinux;
-    if (captureHideDepth === 0 && wins.length > 0) {
-      for (const w of wins) {
-        if (useOpacityFallback) {
-          w.setOpacity(0);
-        } else {
-          w.setContentProtection(true);
-        }
-      }
-      await sleepMs(useOpacityFallback ? 20 : 18);
-    }
-    captureHideDepth++;
-    try {
-      return await fn();
-    } finally {
-      captureHideDepth = Math.max(0, captureHideDepth - 1);
-      if (captureHideDepth === 0 && wins.length > 0) {
-        for (const w of wins) {
-          if (!alive(w)) continue;
-          if (useOpacityFallback) {
-            w.setOpacity(1);
-          } else {
-            w.setContentProtection(false);
-          }
-        }
-      }
-    }
-  };
-  const next = captureHideQueue.then(run, run);
-  captureHideQueue = next.then(
-    () => undefined,
-    () => undefined,
-  );
-  return next;
+  return fn();
 }
 
 /**
  * Ensures SpaceDive never types shortcuts/URLs into its own session chat or clicks
- * on top of its own floating HUD bar.
+ * on top of its own floating HUD bar — WITHOUT flashing hudWin.setOpacity(0/1).
  */
 async function withInputTargetReady<T>(
   opts: {
@@ -172,21 +134,20 @@ async function withInputTargetReady<T>(
       dipY >= hb.y - pad &&
       dipY <= hb.y + hb.height + pad
     ) {
+      // Pass clicks cleanly through the HUD window without hiding/flashing its opacity!
       dodgedHud = true;
       hudWin.setIgnoreMouseEvents(true);
-      hudWin.setOpacity(0);
     }
   }
 
-  if (blurred || dodgedHud) {
-    await sleepMs(opts.isKeyboard ? 36 : 18);
+  if (blurred) {
+    await sleepMs(opts.isKeyboard ? 24 : 10);
   }
 
   try {
     return await fn();
   } finally {
     if (dodgedHud && alive(hudWin)) {
-      hudWin.setOpacity(1);
       hudWin.setIgnoreMouseEvents(false);
     }
   }

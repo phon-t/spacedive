@@ -5,6 +5,8 @@ import { assessToolCallRisk } from '../../shared/safety';
 import { parseSlashCommand } from '../../shared/slash';
 import {
   getToolsForMode,
+  norm1000ToUnit,
+  parseCanvasElements,
   parseComputerAction,
   parseOverlayAnnotation,
   summarizeToolCall,
@@ -53,8 +55,44 @@ import { normalizeZoomRegion, type ZoomRegion1000 } from './grounding';
 import { GroundingCache } from './grounding-cache';
 import { parseInstantCommand } from './instant';
 import { LoopGuard } from './loop-guard';
+import { redactSensitiveText } from './privacy-shield';
 import { buildSystemPrompt } from './prompt';
 import { computeEncodedFrameDelta } from './visual-proof';
+
+export const PAINT_MAX_SETUP_STEPS = 6;
+
+export function isHonestInabilitySummary(summary: string): boolean {
+  const s = summary.trim().toLowerCase();
+  return /\b(cannot|can't|unable|not installed|not possible|couldn't|could not|blocked|stopped|failed|no stroke|no drawing|need your|please install|missing|denied|aborted|unavailable)\b/.test(
+    s,
+  );
+}
+
+export function isPaintAppDrawingRequest(prompt: string): boolean {
+  const p = prompt.trim();
+  if (!p) return false;
+  // Overlay/HUD annotations ("draw a circle on screen", "draw scoreboard") are NOT paint-app strokes.
+  if (/\b(on[\s-]?screen|overlay|scoreboard|badge|rock paper scissors|spotlight|highlight|circle the|arrow to)\b/i.test(p)) {
+    return false;
+  }
+  const hasDrawVerb = /\b(draw|paint|sketch|doodle|brush|pencil|trace|illustrate)\b/i.test(p);
+  const hasPaintContext = /\b(paint|mspaint|ms paint|photoshop|gimp|krita|excalidraw|freeform|canvas|kolourpaint|pinta|inkscape|sketchbook|drawing app)\b/i.test(
+    p,
+  );
+  return hasDrawVerb && hasPaintContext;
+}
+
+export function isMultiStepActionRequest(prompt: string): boolean {
+  const p = prompt.trim();
+  if (!p) return false;
+  if (isPaintAppDrawingRequest(p)) return true;
+  return (
+    /\b(and\s+then|then\s+\w+|after\s+that|step\s+by\s+step)\b/i.test(p) ||
+    /\b(open|launch|go\s+to|switch\s+to)\s+[\w .+-]{2,28}\s+and\s+(type|write|draw|paint|click|send|create|search|fill|submit|delete|export|reply|play)\b/i.test(
+      p,
+    )
+  );
+}
 
 export interface AgentLoopDeps {
   getSettings: () => SpaceDiveSettings;
@@ -124,6 +162,16 @@ export class AgentLoop {
   private costIsFree = false;
   private taskEnded = true;
   private canRetry = false;
+  private voiceError = false;
+  private lastVoiceErrorMsg = '';
+  private lastVoiceErrorAt = 0;
+  private isPaintDrawingTask = false;
+  private isMultiStepTask = false;
+  private taskComputerActions = 0;
+  private taskDragStrokes = 0;
+  private taskSetupStepsBeforeStroke = 0;
+  private finishRejectedOnce = false;
+  private paintSetupAborted = false;
   private lastSource: 'text' | 'voice' = 'text';
   private statusLine = 'Ready';
   private lastError?: string;
@@ -260,6 +308,7 @@ export class AgentLoop {
       visionEnabled: provider.supportsVision,
       dryRun: Boolean(settings.dryRun),
       canRetry: this.canRetry,
+      voiceError: this.voiceError,
       skippedFrames: this.frameDiff.skippedCount,
       overlayStyle: { ...settings.overlayStyle },
       cursorStyle: settings.cursorStyle ? { ...settings.cursorStyle } : undefined,
@@ -471,6 +520,13 @@ export class AgentLoop {
       {
         onTranscriptUser: (text) => {
           this.addTranscript('user', text, { source: 'voice' });
+          if (this.pendingConfirmation) {
+            const verdict = this.parseConfirmationSpeech(text);
+            if (verdict) {
+              this.resolveConfirmation(this.pendingConfirmation.id, verdict);
+              return;
+            }
+          }
           this.emit();
         },
         onTranscriptAssistant: (text, isFinal) => {
@@ -552,7 +608,7 @@ export class AgentLoop {
       } finally {
         this.framePumpInFlight = false;
       }
-    }, Math.max(400, interval * 2));
+    }, Math.max(220, interval));
   }
 
   private stopFramePump(): void {
@@ -602,10 +658,14 @@ export class AgentLoop {
     }
     this.state = 'idle';
     this.statusLine = reason;
+    this.voiceError = false;
+    this.lastVoiceErrorMsg = '';
     this.cursor = { ...this.cursor, visible: false, clicking: false, dragging: false };
     this.sessionStartedAt = 0;
     this.stepCount = 0;
     this.sessionAllowedCategories.clear();
+    // Auto-clear lingering notes and Teach annotations when stopping a session.
+    this.clearAnnotations();
     this.deps.onOverlayResetInteractive?.();
     this.emit();
   }
@@ -740,9 +800,21 @@ export class AgentLoop {
     this.budgetWarning = undefined;
     this.lastError = undefined;
     this.canRetry = false;
+    this.voiceError = false;
+    this.lastVoiceErrorMsg = '';
+    this.isPaintDrawingTask = false;
+    this.isMultiStepTask = false;
+    this.taskComputerActions = 0;
+    this.taskDragStrokes = 0;
+    this.taskSetupStepsBeforeStroke = 0;
+    this.finishRejectedOnce = false;
+    this.paintSetupAborted = false;
     this.messages = [];
     this.transcript = [];
     this.timeline = [];
+    for (const id of Array.from(this.expiryTimers.keys())) {
+      this.clearExpiryTimer(id);
+    }
     this.annotations = [];
     this.sessionAllowedCategories.clear();
     this.frameDiff.reset();
@@ -810,9 +882,42 @@ export class AgentLoop {
     }
   }
 
+  /**
+   * Recognizes natural spoken or typed confirmations during an anchored review pause
+   * (e.g. "okay yeah go ahead and send it" -> approve, "no cancel" -> deny).
+   */
+  private parseConfirmationSpeech(raw: string): ConfirmDecision | null {
+    const clean = raw.trim().toLowerCase().replace(/[.,!?]+$/g, '').trim();
+    if (!clean || clean.length > 72) return null;
+    if (
+      /^(no|nope|nah|cancel|deny|don'?t(\s+send|\s+do\s+it|\s+delete)?|never\s*mind|abort|stop|skip|reject)$/.test(clean) ||
+      /\b(don'?t\s+(send|delete|do|submit|run)|cancel\s+it|deny\s+it)\b/.test(clean)
+    ) {
+      return 'deny';
+    }
+    if (
+      /^(yes|yeah|yep|yup|ok|okay|sure|allow|approve|confirm|proceed|continue|do\s+it|send\s+it|go\s+ahead)(\s+(and\s+)?(send|do|delete|submit|click|go|allow|approve|proceed)(\s+it)?)?$/.test(clean) ||
+      /^(ok(ay)?\s+)?(yeah\s+)?(go\s+ahead(\s+and\s+\w+(\s+it)?)?|yes\s+please|allow\s+once|allow\s+it)$/.test(clean)
+    ) {
+      return 'approve';
+    }
+    return null;
+  }
+
   async sendUserText(text: string, source: 'text' | 'voice' = 'text'): Promise<void> {
     const clean = text.trim();
     if (!clean) return;
+
+    // Skydive-style voice/text approval while anchored review gate is waiting (e.g. "go ahead and send it").
+    // Benson echo-safety guard: never auto-approve from voice while SpaceDive's own TTS is speaking.
+    if (this.pendingConfirmation) {
+      const verdict = this.parseConfirmationSpeech(clean);
+      if (verdict && !(source === 'voice' && this.speaking && verdict === 'approve')) {
+        this.addTranscript('user', clean, { source });
+        this.resolveConfirmation(this.pendingConfirmation.id, verdict);
+        return;
+      }
+    }
 
     if (/^(stop|halt|cancel|abort|never\s*mind|freeze)[.!]?$/i.test(clean)) {
       this.interrupt('Stopped on command');
@@ -823,6 +928,8 @@ export class AgentLoop {
 
     this.ensureSessionStarted();
     this.lastError = undefined;
+    this.voiceError = false;
+    this.lastVoiceErrorMsg = '';
     this.canResume = false;
     this.taskCapReached = false;
     this.deps.executor.resetCursorBaseline();
@@ -847,7 +954,7 @@ export class AgentLoop {
       return;
     }
 
-    // Start fresh LLM context, per-task step budget, and task-scoped safety approvals.
+    // Start fresh LLM context, per-task step budget, evidence counters, and task-scoped safety approvals.
     if (this.taskEnded) {
       this.messages = [];
       this.taskStepCount = 0;
@@ -857,7 +964,21 @@ export class AgentLoop {
       this.sessionAllowedCategories.clear();
       this.loopGuard.reset();
       this.taskEnded = false;
+      // Auto-clear previous task's notes/Teach annotations unless the user explicitly asks to edit/recolor them.
+      const isEditingExistingOverlay =
+        /\b(note|notes|annotation|drawing|badge|score|bigger|smaller|color|recolor|font|move it|keep)\b/i.test(clean);
+      if (this.annotations.length > 0 && !isEditingExistingOverlay) {
+        this.clearAnnotations();
+      }
     }
+
+    this.isPaintDrawingTask = isPaintAppDrawingRequest(clean);
+    this.isMultiStepTask = isMultiStepActionRequest(clean);
+    this.taskComputerActions = 0;
+    this.taskDragStrokes = 0;
+    this.taskSetupStepsBeforeStroke = 0;
+    this.finishRejectedOnce = false;
+    this.paintSetupAborted = false;
 
     this.addTranscript('user', clean, { source });
 
@@ -900,20 +1021,30 @@ export class AgentLoop {
           } else {
             const display = this.deps.resolveDisplay(settings.preferredDisplayId);
             const ac = new AbortController();
-            await this.deps.executor.run(
+            const action =
               instant.kind === 'scroll'
-                ? { type: 'scroll', x: 0.5, y: 0.5, dy: instant.dy, label: instant.label }
-                : { type: 'press_key', key: instant.key, label: instant.label },
-              display,
-              {
+                ? { type: 'scroll' as const, x: 0.5, y: 0.5, dx: instant.dx ?? 0, dy: instant.dy, label: instant.label }
+                : instant.kind === 'hotkey'
+                  ? { type: 'hotkey' as const, keys: instant.keys, label: instant.label }
+                  : { type: 'press_key' as const, key: instant.key, label: instant.label };
+            const execInstant = () =>
+              this.deps.executor.run(action, display, {
                 speed: settings.actionSpeed,
                 driverMode: settings.inputDriver,
                 dryRun: settings.dryRun,
+                pointerMode: settings.cursorStyle?.pointerMode ?? 'parked',
                 humanInputPriority: settings.safety.humanInputPriority,
                 mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
                 signal: ac.signal,
-              },
-            );
+              });
+            if (this.deps.withInputTargetReady) {
+              await this.deps.withInputTargetReady(
+                { isKeyboard: instant.kind !== 'scroll', display, dryRun: settings.dryRun },
+                execInstant,
+              );
+            } else {
+              await execInstant();
+            }
             const dt = Date.now() - tStart;
             this.stepCount++;
             this.lastTimings = { captureMs: 0, modelMs: 0, actionMs: dt, totalMs: dt };
@@ -1165,11 +1296,19 @@ export class AgentLoop {
               if (tr.output.startsWith('User denied')) {
                 denied = true;
                 finished = true;
+                this.canResume = true;
                 this.state = 'paused';
-                this.statusLine = 'Action denied — paused for instructions';
+                this.statusLine = 'Action denied — click Resume or send a new instruction';
                 break;
               }
-              if (call.name === 'finish') {
+              if (this.paintSetupAborted) {
+                finished = true;
+                this.taskEnded = true;
+                this.canRetry = false;
+                this.state = 'paused';
+                break;
+              }
+              if (call.name === 'finish' && tr.ok) {
                 finished = true;
                 this.taskEnded = true;
                 this.canRetry = false;
@@ -1324,10 +1463,59 @@ export class AgentLoop {
     this.taskStepCount++;
 
     if (call.name === 'clear_annotations') {
+      const groupId = typeof call.args.groupId === 'string' && call.args.groupId.trim() ? call.args.groupId.trim() : undefined;
+      if (groupId) {
+        const before = this.annotations.length;
+        for (const a of this.annotations) {
+          if (a.groupId === groupId) this.clearExpiryTimer(a.id);
+        }
+        this.annotations = this.annotations.filter((a) => a.groupId !== groupId);
+        const removed = before - this.annotations.length;
+        if (this.annotations.length === 0) this.deps.onOverlayResetInteractive?.();
+        this.addTranscript('action', `Cleared overlay group "${groupId}" (${removed} items)`, { source: 'tool', status: 'ok' });
+        this.emit();
+        return { toolCallId: call.id, name: call.name, ok: true, output: `Cleared ${removed} item(s) in group "${groupId}".` };
+      }
       this.clearAnnotations();
       this.addTranscript('action', 'Cleared overlay annotations', { source: 'tool', status: 'ok' });
       this.emit();
       return { toolCallId: call.id, name: call.name, ok: true, output: 'Cleared all overlay marks.' };
+    }
+
+    if (call.name === 'draw_canvas') {
+      const parsed = parseCanvasElements(call.args, settings.overlayStyle);
+      if (parsed.clearFirst) {
+        for (const id of Array.from(this.expiryTimers.keys())) this.clearExpiryTimer(id);
+        this.annotations = [];
+      } else if (parsed.replaceGroup && parsed.groupId) {
+        for (const a of this.annotations) {
+          if (a.groupId === parsed.groupId) this.clearExpiryTimer(a.id);
+        }
+        this.annotations = this.annotations.filter((a) => a.groupId !== parsed.groupId);
+      }
+
+      for (const item of parsed.items) {
+        const idx = this.annotations.findIndex((a) => a.id === item.id);
+        if (idx >= 0) {
+          this.clearExpiryTimer(item.id);
+          this.annotations[idx] = item;
+        } else {
+          this.annotations.push(item);
+        }
+        if (item.expiresAt) this.scheduleExpiry(item.id, item.expiresAt - Date.now());
+      }
+      while (this.annotations.length > 64) {
+        const dropped = this.annotations.shift();
+        if (dropped) this.clearExpiryTimer(dropped.id);
+      }
+      this.addTranscript('action', summary, { source: 'tool', status: 'ok' });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: `Rendered ${parsed.items.length} element(s) on Glass & Ink Canvas${parsed.groupId ? ` (group "${parsed.groupId}")` : ''}.`,
+      };
     }
 
     if (call.name === 'set_note_style') {
@@ -1377,6 +1565,7 @@ export class AgentLoop {
 
     if (call.name === 'update_annotation') {
       const count = this.applyAnnotationUpdate(call.args);
+      if (count > 0) this.taskComputerActions++;
       this.addTranscript('action', count > 0 ? `Updated ${count} on-screen item${count === 1 ? '' : 's'}` : 'No matching on-screen item found', {
         source: 'tool',
         status: count > 0 ? 'ok' : 'error',
@@ -1396,15 +1585,113 @@ export class AgentLoop {
       settings.overlayStyle,
     );
     if (ann) {
-      this.annotations.push(ann);
-      if (this.annotations.length > 24) {
+      // Upsert in place when the same stable ID is reused (zero flicker for live scorecards/labels).
+      const existingIdx = this.annotations.findIndex((a) => a.id === ann.id);
+      if (existingIdx >= 0) {
+        this.clearExpiryTimer(ann.id);
+        this.annotations[existingIdx] = ann;
+      } else {
+        this.annotations.push(ann);
+      }
+      while (this.annotations.length > 64) {
         const dropped = this.annotations.shift();
         if (dropped) this.clearExpiryTimer(dropped.id);
       }
       if (ann.expiresAt) this.scheduleExpiry(ann.id, ann.expiresAt - Date.now());
+      this.taskComputerActions++;
       this.addTranscript('action', summary, { source: 'tool', status: 'ok' });
       this.emit();
-      return { toolCallId: call.id, name: call.name, ok: true, output: `Overlay updated: ${summary}` };
+      return { toolCallId: call.id, name: call.name, ok: true, output: `Overlay updated (id="${ann.id}"): ${summary}` };
+    }
+
+    if (call.name === 'confirm_action') {
+      const cSummary = String(call.args.summary ?? 'Confirm action?');
+      const cReason = typeof call.args.reason === 'string' ? call.args.reason : 'Requested explicit user review.';
+      const decision = await this.awaitConfirmation(call, cSummary, {
+        requiresConfirm: true,
+        level: 'high',
+        category: 'custom_rule',
+        reason: cReason,
+      });
+      if (decision === 'deny' || signal.aborted) {
+        this.canResume = !signal.aborted;
+        this.addTranscript('action', `Cancelled: ${cSummary}`, { source: 'tool', status: 'blocked' });
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output: 'User denied this action at the review gate. Do not proceed; ask what they want instead.',
+        };
+      }
+      this.addTranscript('action', `Confirmed: ${cSummary}`, { source: 'tool', status: 'ok' });
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: 'User confirmed! Proceed immediately with the action.',
+      };
+    }
+
+    if (call.name === 'watch_screen') {
+      const timeoutSec =
+        typeof call.args.timeoutSec === 'number' && Number.isFinite(call.args.timeoutSec)
+          ? Math.max(0.5, Math.min(12, call.args.timeoutSec))
+          : 4;
+      const reason = typeof call.args.reason === 'string' ? call.args.reason.trim() : '';
+      this.state = 'thinking';
+      this.statusLine = reason ? `Watching: ${reason.slice(0, 56)}` : 'Watching live screen…';
+      this.emit(false);
+
+      const deadline = Date.now() + Math.round(timeoutSec * 1000);
+      const pollMs = settings.modelSpeed === 'fastest' ? 180 : 240;
+      let latestFrame: CaptureFrame | undefined;
+      let detectedChange = false;
+      let baselineB64 = this.lastFrameBase64;
+      const started = Date.now();
+
+      while (Date.now() < deadline && !signal.aborted) {
+        await sleepAbortable(pollMs, signal);
+        try {
+          const f = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+          latestFrame = f;
+          if (!baselineB64) {
+            baselineB64 = f.base64;
+            continue;
+          }
+          const d = f.delta ?? computeEncodedFrameDelta(baselineB64, f.base64);
+          if (d.changed) {
+            detectedChange = true;
+            this.lastFrameBase64 = f.base64;
+            break;
+          }
+        } catch {
+          break;
+        }
+      }
+
+      if (!latestFrame && !signal.aborted) {
+        latestFrame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+      }
+      if (latestFrame?.base64) {
+        this.lastFrameBase64 = latestFrame.base64;
+      }
+      const elapsedMs = Date.now() - started;
+      this.addTranscript(
+        'action',
+        detectedChange ? `Visual change detected (${elapsedMs}ms)` : `Watched screen (${elapsedMs}ms)`,
+        { source: 'tool', status: 'ok' },
+      );
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: true,
+        output: detectedChange
+          ? `Visual change detected after ${elapsedMs}ms — inspect the fresh live frame now.`
+          : `Watched for ${elapsedMs}ms with no major visual change — latest frame attached.`,
+        imageBase64: latestFrame?.base64,
+        imageMime: latestFrame?.mimeType,
+      };
     }
 
     if (call.name === 'focus_app') {
@@ -1500,7 +1787,7 @@ export class AgentLoop {
         toolCallId: call.id,
         name: call.name,
         ok: res.ok,
-        output: res.message,
+        output: redactSensitiveText(res.message),
       };
     }
 
@@ -1541,6 +1828,7 @@ export class AgentLoop {
             speed: settings.actionSpeed,
             driverMode: settings.inputDriver,
             dryRun: settings.dryRun,
+            pointerMode: settings.cursorStyle?.pointerMode ?? 'parked',
             humanInputPriority: settings.safety.humanInputPriority,
             mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
             signal,
@@ -1611,6 +1899,7 @@ export class AgentLoop {
       } else if (delta?.changed && delta.changedBox) {
         proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
       }
+      this.taskComputerActions++;
       return {
         toolCallId: call.id,
         name: call.name,
@@ -1623,6 +1912,28 @@ export class AgentLoop {
 
     if (call.name === 'finish') {
       const sum = String(call.args.summary ?? 'Done.');
+      const honestInability = isHonestInabilitySummary(sum);
+      if (settings.mode === 'act' && this.isMultiStepTask && !honestInability) {
+        const missingPaintStroke = this.isPaintDrawingTask && this.taskDragStrokes === 0;
+        const missingExecution = this.taskComputerActions === 0;
+        if ((missingExecution || missingPaintStroke) && !this.finishRejectedOnce) {
+          this.finishRejectedOnce = true;
+          const reason = missingPaintStroke
+            ? 'Finish rejected: no drawing stroke (drag) has been executed on the canvas yet.'
+            : 'Finish rejected: no verified execution action has been performed yet for this multi-step task.';
+          this.addTranscript('action', `Blocked unverified finish: ${sum}`, {
+            source: 'tool',
+            status: 'blocked',
+          });
+          this.emit();
+          return {
+            toolCallId: call.id,
+            name: call.name,
+            ok: false,
+            output: `${reason} Either perform and visually verify the requested steps now, or if the task cannot be completed (e.g. app not installed or blocked), state honestly that you cannot complete it.`,
+          };
+        }
+      }
       this.addTranscript('action', `Finished: ${sum}`, { source: 'tool', status: 'ok' });
       this.showSpeechOnScreen(sum);
       return { toolCallId: call.id, name: call.name, ok: true, output: sum };
@@ -1644,6 +1955,7 @@ export class AgentLoop {
       const isKeyboard =
         computerAction.type === 'type_text' ||
         computerAction.type === 'press_key' ||
+        computerAction.type === 'key_burst' ||
         computerAction.type === 'hotkey';
       const point =
         computerAction.x !== undefined && computerAction.y !== undefined
@@ -1654,6 +1966,7 @@ export class AgentLoop {
           speed: settings.actionSpeed,
           driverMode: settings.inputDriver,
           dryRun: settings.dryRun,
+          pointerMode: settings.cursorStyle?.pointerMode ?? 'parked',
           humanInputPriority: settings.safety.humanInputPriority,
           mouseTakeoverThresholdPx: settings.safety.mouseTakeoverThresholdPx,
           signal,
@@ -1788,8 +2101,38 @@ export class AgentLoop {
         this.emit();
       }
 
+      this.taskComputerActions++;
+      let paintNote = '';
+      if (isDragLike) {
+        this.taskDragStrokes++;
+        this.taskSetupStepsBeforeStroke = 0;
+      } else if (this.isPaintDrawingTask && this.taskDragStrokes === 0) {
+        this.taskSetupStepsBeforeStroke++;
+        if (this.taskSetupStepsBeforeStroke >= PAINT_MAX_SETUP_STEPS) {
+          this.paintSetupAborted = true;
+          const report = `Stopped after ${this.taskSetupStepsBeforeStroke} setup steps because no drawing stroke was placed on the canvas. Please select the brush/canvas or clarify which paint app to use.`;
+          this.state = 'paused';
+          this.taskEnded = true;
+          this.statusLine = `Stopped — no drawing stroke after ${this.taskSetupStepsBeforeStroke} setup steps`;
+          this.addTranscript('assistant', report, { source: 'tool', status: 'error' });
+          this.showSpeechOnScreen(report);
+          this.emit();
+          return {
+            toolCallId: call.id,
+            name: call.name,
+            ok: false,
+            output: report,
+            imageBase64: frame?.base64,
+            imageMime: frame?.mimeType,
+          };
+        }
+        if (this.taskSetupStepsBeforeStroke >= PAINT_MAX_SETUP_STEPS - 2) {
+          paintNote = ` Warning: ${this.taskSetupStepsBeforeStroke}/${PAINT_MAX_SETUP_STEPS} setup steps used with 0 drawing strokes. Keep any reference visible, stop tweaking tools, and place a continuous drag stroke on the canvas immediately.`;
+        }
+      }
+
       const verifyNote = dragLine && frame
-        ? ` Verify the emerald start dot (${Math.round(dragLine.x1 * 1000)}, ${Math.round(dragLine.y1 * 1000)}) → magenta end crosshair (${Math.round(dragLine.x2 * 1000)}, ${Math.round(dragLine.y2 * 1000)}) drew the intended shape/tool; allow at most 1 corrective retry before moving on or asking the user.`
+        ? ` Verify the emerald start dot (${Math.round(dragLine.x1 * 1000)}, ${Math.round(dragLine.y1 * 1000)}) → magenta end crosshair (${Math.round(dragLine.x2 * 1000)}, ${Math.round(dragLine.y2 * 1000)}) drew the intended shape/tool; keep any reference visible and allow at most 1 corrective retry before moving on or asking the user.`
         : markPoint && frame
           ? ` Verify the magenta crosshair at (${Math.round(markPoint.x * 1000)}, ${Math.round(markPoint.y * 1000)}) hit the intended element; if off-target, adjust directly from the marker.`
           : '';
@@ -1798,7 +2141,7 @@ export class AgentLoop {
         toolCallId: call.id,
         name: call.name,
         ok: true,
-        output: `Executed: ${summary} via ${outcome.driverUsed}.${proofNote}${waitWarning}${verdict.warning ? ` ${verdict.warning}` : ''}${verifyNote}`,
+        output: `Executed: ${summary} via ${outcome.driverUsed}.${proofNote}${paintNote}${waitWarning}${verdict.warning ? ` ${verdict.warning}` : ''}${verifyNote}`,
         imageBase64: frame?.base64,
         imageMime: frame?.mimeType,
       };
@@ -1824,12 +2167,44 @@ export class AgentLoop {
     const timeoutSec = settings.safety.confirmTimeoutSec;
     const id = `cfm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+    // Resolve optional target (x, y) so the Skydive-style review pill anchors right next to the button!
+    let anchorX: number | undefined;
+    let anchorY: number | undefined;
+    if (typeof call.args.x === 'number' && typeof call.args.y === 'number') {
+      anchorX = norm1000ToUnit(call.args.x);
+      anchorY = norm1000ToUnit(call.args.y);
+    } else if (call.name === 'click_element' && call.args.ref !== undefined) {
+      const el = this.lastUiElements.find((e) => e.ref === Math.round(Number(call.args.ref)));
+      if (el) {
+        anchorX = el.x / 1000;
+        anchorY = el.y / 1000;
+      }
+    }
+
+    if (anchorX !== undefined && anchorY !== undefined) {
+      // Hover SpaceDive's virtual agent cursor over the target button while waiting (like Gmail Send demo).
+      this.cursor = {
+        ...this.cursor,
+        visible: true,
+        x: anchorX,
+        y: anchorY,
+        label: 'Awaiting review',
+        clicking: false,
+        dragging: false,
+        glideMs: 120,
+        pointerMode: settings.cursorStyle?.pointerMode ?? 'parked',
+        mode: settings.mode,
+      };
+    }
+
     this.pendingConfirmation = {
       id,
       actionName: call.name,
       summary,
       risk,
       toolCall: call,
+      x: anchorX,
+      y: anchorY,
       createdAt: Date.now(),
       expiresAt: timeoutSec > 0 ? Date.now() + timeoutSec * 1000 : undefined,
     };
@@ -1860,7 +2235,8 @@ export class AgentLoop {
       this.statusLine = 'Approved — continuing…';
     } else if (decision === 'deny' && this.state === 'awaiting_confirm') {
       this.state = 'paused';
-      this.statusLine = 'Denied — paused';
+      this.canResume = true;
+      this.statusLine = 'Action denied — click Resume or send a new instruction';
     }
     this.emit();
   }
@@ -1904,6 +2280,9 @@ export class AgentLoop {
         this.statusLine = 'Text mode — mic muted';
       }
     } else {
+      this.voiceError = false;
+      this.lastVoiceErrorMsg = '';
+      this.lastError = undefined;
       this.muted = false;
       const provider = this.getActiveProvider();
       if (this.sessionStartedAt > 0 && isRealtimeProvider(provider) && !this.realtime) {
@@ -2011,6 +2390,7 @@ export class AgentLoop {
 
   private applyAnnotationUpdate(a: Record<string, unknown>): number {
     const id = typeof a.id === 'string' && a.id.trim() ? a.id.trim() : undefined;
+    const groupId = typeof a.groupId === 'string' && a.groupId.trim() ? a.groupId.trim() : undefined;
     const target = typeof a.target === 'string' ? a.target.toLowerCase() : 'latest';
     const matches = new Set<string>();
 
@@ -2018,10 +2398,17 @@ export class AgentLoop {
       for (const ann of this.annotations) {
         if (ann.id === id) matches.add(ann.id);
       }
+    } else if (groupId) {
+      for (const ann of this.annotations) {
+        if (ann.groupId === groupId) matches.add(ann.id);
+      }
     } else if (target === 'all') {
       for (const ann of this.annotations) matches.add(ann.id);
     } else if (target === 'speech') {
       const hit = [...this.annotations].reverse().find((x) => x.isSpeech);
+      if (hit) matches.add(hit.id);
+    } else if (target === 'badge') {
+      const hit = [...this.annotations].reverse().find((x) => x.kind === 'badge');
       if (hit) matches.add(hit.id);
     } else if (target === 'note') {
       const hit = [...this.annotations].reverse().find((x) => x.kind === 'note' && !x.isSpeech)
@@ -2044,7 +2431,11 @@ export class AgentLoop {
       if (!matches.has(ann.id)) return ann;
       const next = { ...ann };
       if (typeof a.text === 'string') next.text = a.text;
+      if (typeof a.title === 'string') next.text = a.title;
+      if (a.value !== undefined && a.value !== null) next.badgeValue = String(a.value);
+      if (typeof a.subtitle === 'string') next.badgeSubtitle = a.subtitle;
       if (typeof a.label === 'string') next.label = a.label;
+      if (a.align === 'left' || a.align === 'center' || a.align === 'right') next.align = a.align;
       if (typeof a.background === 'string') next.background = a.background;
       if (typeof a.textColor === 'string') next.textColor = a.textColor;
       if (typeof a.color === 'string') next.color = a.color;
@@ -2063,7 +2454,7 @@ export class AgentLoop {
         next.opacity = Math.max(0.2, Math.min(1, a.opacity));
       }
       if (typeof a.strokeWidth === 'number' && Number.isFinite(a.strokeWidth)) {
-        next.strokeWidth = Math.max(1, Math.min(12, a.strokeWidth));
+        next.strokeWidth = Math.max(1, Math.min(14, a.strokeWidth));
       }
       if (typeof a.padding === 'number' && Number.isFinite(a.padding)) {
         next.padding = Math.max(4, Math.min(40, a.padding));
@@ -2077,8 +2468,8 @@ export class AgentLoop {
 
       if (typeof a.fontSize === 'number' && Number.isFinite(a.fontSize)) {
         next.fontSize = Math.max(10, Math.min(72, a.fontSize));
-      } else if (scale && next.kind === 'note') {
-        next.fontSize = Math.max(10, Math.min(72, Math.round((next.fontSize ?? 13) * scale)));
+      } else if (scale && (next.kind === 'note' || next.kind === 'badge')) {
+        next.fontSize = Math.max(10, Math.min(72, Math.round((next.fontSize ?? 13.5) * scale)));
       }
 
       if (typeof a.maxWidth === 'number' && Number.isFinite(a.maxWidth)) {
@@ -2089,7 +2480,7 @@ export class AgentLoop {
 
       if (typeof a.radius === 'number' && Number.isFinite(a.radius)) {
         next.radius = Math.max(0.015, Math.min(0.45, a.radius / 1000));
-      } else if (scale && (next.kind === 'circle' || next.kind === 'spotlight')) {
+      } else if (scale && (next.kind === 'circle' || next.kind === 'spotlight' || next.kind === 'icon')) {
         next.radius = Math.max(0.015, Math.min(0.45, (next.radius ?? 0.06) * scale));
       }
 
@@ -2140,12 +2531,30 @@ export class AgentLoop {
 
   reportVoiceError(message: string): void {
     const clean = message.trim() || 'Microphone unavailable.';
+    const now = Date.now();
+    // Always restore text input immediately so the user is never stuck in a broken voice strip or retry loop.
+    this.inputMode = 'text';
+    this.muted = true;
+    this.disconnectRealtime();
+    this.canRetry = false;
+
+    // Deduplicate: emit ONE transcript message only (zero retry spam).
+    const isDuplicate =
+      this.voiceError &&
+      (this.lastVoiceErrorMsg === clean || now - this.lastVoiceErrorAt < 3000);
+    this.voiceError = true;
+    this.lastVoiceErrorMsg = clean;
+    this.lastVoiceErrorAt = now;
     this.lastError = clean;
-    this.statusLine = clean.slice(0, 96);
-    if (this.state === 'listening') {
+    this.statusLine = `${clean.slice(0, 74)} — switched to text`;
+    if (this.state === 'listening' || this.state === 'idle' || this.state === 'error') {
       this.state = 'paused';
     }
-    this.addTranscript('system', `Voice error: ${clean}`, { status: 'error' });
+    if (!isDuplicate) {
+      this.addTranscript('system', `Voice unavailable: ${clean} Switched back to text input.`, {
+        status: 'error',
+      });
+    }
     this.emit();
   }
 }

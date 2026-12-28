@@ -108,6 +108,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
   let estimatedCostUsd = 0.0006;
   let skippedFrames = 3;
   let statusLine = 'Ready';
+  let canResume = false;
   let pendingConfirmation: SessionSnapshot['pendingConfirmation'];
   let pendingKind: 'export' | 'delete' | 'none' = 'none';
   let cursor: SessionSnapshot['cursor'] = { visible: false, x: 0.42, y: 0.45, mode: 'act' };
@@ -151,6 +152,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       actionSpeed: settings.actionSpeed,
       modelSpeed: settings.modelSpeed,
       stepCount,
+      canResume,
       elapsedSec,
       lastLatencyMs,
       estimatedCostUsd,
@@ -222,6 +224,15 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
         overlayStyle: patch.overlayStyle
           ? { ...settings.overlayStyle, ...patch.overlayStyle }
           : settings.overlayStyle,
+        cursorStyle: patch.cursorStyle
+          ? { ...(settings.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!), ...patch.cursorStyle }
+          : settings.cursorStyle,
+        hudAppearance: patch.hudAppearance
+          ? { ...(settings.hudAppearance ?? DEFAULT_SETTINGS.hudAppearance!), ...patch.hudAppearance }
+          : settings.hudAppearance,
+        mascot: patch.mascot
+          ? { ...(settings.mascot ?? DEFAULT_SETTINGS.mascot!), ...patch.mascot }
+          : settings.mascot,
         hotkeys: patch.hotkeys ? { ...settings.hotkeys, ...patch.hotkeys } : settings.hotkeys,
         safety: patch.safety ? { ...settings.safety, ...patch.safety } : settings.safety,
         usage: patch.usage ? { ...settings.usage, ...patch.usage } : settings.usage,
@@ -445,6 +456,20 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       }
 
       addLog('user', clean);
+
+      // Skydive-style conversational approval/denial while a review card is pending
+      if (pendingConfirmation) {
+        const lower = clean.toLowerCase();
+        if (/\b(yes|yeah|yep|go ahead|confirm|approve|do it|send it|proceed|ok|okay)\b/.test(lower)) {
+          await api.resolveConfirmation(pendingConfirmation.id, 'approve');
+          return;
+        }
+        if (/\b(no|nope|cancel|deny|don'?t|abort|stop)\b/.test(lower)) {
+          await api.resolveConfirmation(pendingConfirmation.id, 'deny');
+          return;
+        }
+      }
+
       state = 'thinking';
       statusLine = 'Analyzing screen…';
       emit();
@@ -475,7 +500,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
         return;
       }
 
-      // Safety Gate triggers
+      // Safety Gate triggers — hover virtual cursor over target & anchor confirm pill beside it
       const risk = assessToolCallRisk(
         { id: 'sim', name: 'click', args: { x: 500, y: 500, label: clean } },
         settings.safety,
@@ -487,12 +512,35 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
           : /\b(delete|trash|remove)\b/i.test(clean)
             ? 'delete'
             : 'none';
+        const targetSel =
+          pendingKind === 'export'
+            ? '#stx-export-btn'
+            : pendingKind === 'delete'
+              ? '#stx-delete-btn'
+              : '#stx-mask-btn';
+        const pt = getElementCenterNorm(targetSel);
+        cursor = {
+          visible: true,
+          x: pt.x,
+          y: pt.y,
+          label: 'Confirm?',
+          clicking: false,
+          mode: 'act',
+          glideMs: 110,
+          pointerMode: settings.cursorStyle?.pointerMode ?? 'parked',
+        };
         pendingConfirmation = {
           id: `cfm_${Date.now()}`,
           actionName: 'click',
           summary: `Click "${clean}"`,
           risk,
-          toolCall: { id: 'sim', name: 'click', args: { x: 500, y: 500, label: clean } },
+          toolCall: {
+            id: 'sim',
+            name: 'click',
+            args: { x: Math.round(pt.x * 1000), y: Math.round(pt.y * 1000), label: clean },
+          },
+          x: pt.x,
+          y: pt.y,
           createdAt: Date.now(),
           expiresAt:
             settings.safety.confirmTimeoutSec > 0
@@ -500,19 +548,105 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
               : undefined,
         };
         state = 'awaiting_confirm';
-        statusLine = `Review required`;
+        statusLine = `Review required — click Confirm or say "yes"`;
         pushTl('gate', `Safety Gate: ${clean}`, 'running');
         emit();
         return;
       }
 
       stepCount++;
-      lastLatencyMs = settings.modelSpeed === 'fastest' ? 84 : 138;
+      lastLatencyMs = settings.modelSpeed === 'fastest' ? 68 : 114;
       estimatedCostUsd += settings.modelSpeed === 'fastest' ? 0.0006 : 0.002;
       skippedFrames++;
 
       schedule(() => {
-        if (/\b(mask|teach|explain|draw|circle|note|point|show|where)\b/i.test(clean) || settings.mode === 'teach') {
+        if (/\b(scoreboard|rock paper scissors|canvas|glass\s*&\s*ink|rps)\b/i.test(clean)) {
+          const now = Date.now();
+          annotations = [
+            {
+              id: 'score_luke',
+              groupId: 'rps_demo',
+              kind: 'badge',
+              x: 0.37,
+              y: 0.25,
+              label: 'Luke',
+              badgeValue: '1',
+              badgeSubtitle: 'SCISSORS',
+              color: '#38bdf8',
+              createdAt: now,
+            },
+            {
+              id: 'score_ryan',
+              groupId: 'rps_demo',
+              kind: 'badge',
+              x: 0.69,
+              y: 0.25,
+              label: 'Ryan',
+              badgeValue: '0',
+              badgeSubtitle: 'PAPER',
+              color: '#fbbf24',
+              createdAt: now,
+            },
+            {
+              id: 'icon_scissors',
+              groupId: 'rps_demo',
+              kind: 'icon',
+              x: 0.37,
+              y: 0.39,
+              radius: 0.032,
+              iconName: 'scissors',
+              color: '#38bdf8',
+              label: 'Wins round',
+              createdAt: now,
+            },
+            {
+              id: 'icon_paper',
+              groupId: 'rps_demo',
+              kind: 'icon',
+              x: 0.69,
+              y: 0.39,
+              radius: 0.032,
+              iconName: 'paper',
+              color: '#fbbf24',
+              createdAt: now,
+            },
+            {
+              id: 'rps_arrow',
+              groupId: 'rps_demo',
+              kind: 'arrow',
+              x: 0.43,
+              y: 0.37,
+              x2: 0.63,
+              y2: 0.37,
+              curved: true,
+              strokeWidth: 3,
+              color: '#38bdf8',
+              label: 'cuts',
+              createdAt: now,
+            },
+            {
+              id: 'ink_arc',
+              groupId: 'rps_demo',
+              kind: 'path',
+              x: 0.52,
+              y: 0.62,
+              smooth: true,
+              strokeWidth: 3.5,
+              color: '#f4f4f5',
+              points: [
+                { x: 0.38, y: 0.63 },
+                { x: 0.45, y: 0.58 },
+                { x: 0.53, y: 0.63 },
+                { x: 0.61, y: 0.58 },
+                { x: 0.68, y: 0.62 },
+              ],
+              createdAt: now,
+            },
+          ];
+          addLog('action', 'draw_canvas: 2 scorecards + vector icons + curved arrow + smooth Bezier ink', 'ok');
+          addLog('assistant', 'Rendered live glass scorecards, crisp vector icons, and smooth Catmull-Rom ink directly on screen.');
+          pushTl('teach', 'draw_canvas (Glass & Ink)', 'ok', lastLatencyMs);
+        } else if (/\b(mask|teach|explain|draw|circle|note|point|show|where)\b/i.test(clean) || settings.mode === 'teach') {
           const target = resolveTargetSelector(clean);
           const pt = getElementCenterNorm(target.selector);
           annotations = [
@@ -544,7 +678,16 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
           pushTl('teach', `Spotlight ${target.label}`, 'ok', lastLatencyMs);
         } else if (/\b(grade|warm|golden|exposure|contrast|saturation)\b/i.test(clean)) {
           const pt = getElementCenterNorm('#stx-grade-panel');
-          cursor = { visible: true, x: pt.x, y: pt.y, label: 'Adjust Grade', clicking: true, mode: 'act' };
+          cursor = {
+            visible: true,
+            x: pt.x,
+            y: pt.y,
+            label: 'Adjust Grade',
+            clicking: true,
+            mode: 'act',
+            glideMs: 110,
+            pointerMode: settings.cursorStyle?.pointerMode ?? 'parked',
+          };
           state = 'acting';
           statusLine = 'Adjusting Exposure, Contrast & Warmth…';
           firePreviewAction({ type: 'grade' });
@@ -589,14 +732,14 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
           // Honest response instead of blindly clicking Export Final!
           addLog(
             'assistant',
-            `Preview sandbox doesn't run a live LLM for "${clean}" yet. Connect an API key in Settings and launch \`npm start\` for real desktop actions, or try "Spotlight Mask", "Auto Grade", or "/".`,
+            `Preview sandbox doesn't run a live LLM for "${clean}" yet. Connect an API key in Settings and launch \`npm start\` for real desktop actions, or try "Glass & Ink", "Guide Mask", "Auto Grade", or "/".`,
           );
           pushTl('plan', 'Preview response (no live API)', 'ok', lastLatencyMs);
         }
         state = inputMode === 'voice' && !muted ? 'listening' : 'paused';
         statusLine = 'Ready';
         emit();
-      }, 280);
+      }, 220);
     },
     setMode: async (mode: SessionMode) => {
       settings.mode = mode;
@@ -634,12 +777,15 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       const kind = pendingKind;
       pendingConfirmation = undefined;
       pendingKind = 'none';
+      cursor = { ...cursor, visible: false, clicking: false };
       state = 'paused';
       if (decision === 'deny') {
-        statusLine = 'Denied — nothing changed';
+        canResume = true;
+        statusLine = 'Action denied — click Resume or send a new instruction';
         addLog('action', `Denied: ${summary}`, 'blocked');
         pushTl('gate', `Denied: ${summary}`, 'blocked');
       } else {
+        canResume = false;
         statusLine = 'Approved & executed';
         addLog('action', `Approved: ${summary}`, 'ok');
         pushTl('act', `Approved: ${summary}`, 'ok', 62);
@@ -657,9 +803,9 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emit();
     },
     setOverlayInteractive: async () => undefined,
-    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.1.13' }),
+    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.1.15' }),
     installUpdate: async () => ({ ok: false, message: 'Updates are available in the desktop app.' }),
-    getAppVersion: async () => '0.1.13',
+    getAppVersion: async () => '0.1.15',
     sendAudioChunk: async () => undefined,
     commitAudio: async () => undefined,
     transcribeUtterance: async () => ({ ok: false, error: 'Voice transcription requires the desktop app.' }),

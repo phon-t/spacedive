@@ -11,6 +11,7 @@ import type {
   CursorShape,
   CursorSize,
   CursorStyle,
+  PointerMode,
   ProviderProfile,
   ReplyMode,
   SessionMode,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
+import { OpticalOrb } from '../components/OpticalOrb';
 import { spaceDive } from '../lib/bridge';
 import { CursorPreviewPad } from '../overlay/VirtualCursor';
 import './onboarding.css';
@@ -76,6 +78,7 @@ export function OnboardingWizard({
   const cursorStyle: CursorStyle = settings.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!;
   const accentPreset: AccentPreset = settings.accentPreset ?? 'monochrome';
   const mascot = settings.mascot ?? DEFAULT_SETTINGS.mascot!;
+  const emblem = settings.hudAppearance?.emblem ?? 'orb';
 
   const featuredProviders = FEATURED_PROVIDER_IDS.map((id) =>
     settings.providers.find((p) => p.id === id),
@@ -116,8 +119,12 @@ export function OnboardingWizard({
       <div className="ob-card" role="dialog" aria-label="SpaceDive first-run setup">
         <header className="ob-head">
           <div className="ob-brand">
-            <span style={{ width: 22, height: 22, display: 'inline-flex', alignItems: 'center' }} aria-hidden="true">
-              <FlameSkullCanvas config={mascot} variant="avatar" />
+            <span style={{ width: 22, height: 22, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} aria-hidden="true">
+              {emblem === 'mascot' ? (
+                <FlameSkullCanvas config={mascot} variant="avatar" />
+              ) : (
+                <OpticalOrb state="idle" size={20} />
+              )}
             </span>
             <span>SpaceDive Setup</span>
           </div>
@@ -403,11 +410,33 @@ export function OnboardingWizard({
             <div className="ob-pane">
               <h1>Customize Virtual Pointer</h1>
               <p className="ob-sub">
-                SpaceDive glides its own pointer on screen so you always know where it is aiming.
-                Click inside the pad to test it live.
+                SpaceDive glides its own independent pointer on screen while leaving your physical
+                mouse parked. Click inside the pad to test it live.
               </p>
 
               <CursorPreviewPad style={cursorStyle} compact />
+
+              <div className="ob-field">
+                <span className="ob-label">Pointer Independence</span>
+                <div className="ob-seg-row cols-2">
+                  {(
+                    [
+                      ['parked', 'Independent (Parked)', 'Your mouse stays where you left it'],
+                      ['system', 'System Cursor', 'Moves your OS cursor directly'],
+                    ] as Array<[PointerMode, string, string]>
+                  ).map(([val, title, desc]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`ob-choice-card ${(cursorStyle.pointerMode ?? 'parked') === val ? 'active' : ''}`}
+                      onClick={() => patchCursor({ pointerMode: val })}
+                    >
+                      <strong>{title}</strong>
+                      <span>{desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <div className="ob-field">
                 <span className="ob-label">Shape</span>

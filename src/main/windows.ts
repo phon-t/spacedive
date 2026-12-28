@@ -176,21 +176,11 @@ export function createSettingsWindow(): BrowserWindow {
 
 export function resizeHudHeight(win: BrowserWindow, heightPx: number): void {
   if (!win || win.isDestroyed()) return;
-  const clampedH = Math.max(56, Math.min(520, Math.round(heightPx)));
+  const clampedH = Math.max(56, Math.min(540, Math.round(heightPx)));
   const b = win.getBounds();
-  // Ignore tiny 1–3px layout oscillations that cause visible HUD jitter.
-  if (Math.abs(b.height - clampedH) <= 3) return;
-  if (process.platform === 'linux') {
-    // On X11/XFCE software-rendered desktops, toggling setResizable on every ResizeObserver
-    // tick causes frame flicker and occasional compositor instability.
-    win.setMinimumSize(1, 1);
-    win.setBounds({ x: b.x, y: b.y, width: b.width, height: clampedH }, false);
-    return;
-  }
-  // On Windows/macOS, non-resizable transparent windows can keep stale hit-test
-  // bounds when using setSize(); setBounds with temporary resizable toggle shrinks cleanly.
-  win.setMinimumSize(1, 1);
-  win.setResizable(true);
+  // Ignore small layout oscillations so status text updates never trigger DWM window repaints.
+  if (Math.abs(b.height - clampedH) <= 6) return;
+  // Never toggle setResizable(true/false) on Windows — mutating WS_THICKFRAME forces a full
+  // non-client area DWM redraw and visible HUD blinking. setBounds() works cleanly on its own.
   win.setBounds({ x: b.x, y: b.y, width: b.width, height: clampedH }, false);
-  win.setResizable(false);
 }

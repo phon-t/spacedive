@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ComputerAction, DisplayInfo } from '../../shared/types';
-import { checkAborted, normToDisplayPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
+import { checkAborted, computeContinuousDragSteps, normToDisplayPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
 
 const execFileAsync = promisify(execFile);
 
@@ -113,7 +113,20 @@ export class LinuxInputDriver implements InputDriver {
     await this.executeYdotool(action, display, opts);
   }
 
+  private async getXdoMouseLocation(signal?: AbortSignal): Promise<{ x: number; y: number } | null> {
+    try {
+      const { stdout } = await execFileAsync('xdotool', ['getmouselocation', '--shell'], { timeout: 1500, signal });
+      const xm = stdout.match(/X=(-?\d+)/);
+      const ym = stdout.match(/Y=(-?\d+)/);
+      if (xm && ym) return { x: Number(xm[1]), y: Number(ym[1]) };
+    } catch {
+      // Non-fatal fallback
+    }
+    return null;
+  }
+
   private async executeXdotool(action: ComputerAction, display: DisplayInfo, opts: ExecuteOptions): Promise<void> {
+    const park = opts.pointerMode !== 'system';
     switch (action.type) {
       case 'move_mouse': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
@@ -124,6 +137,7 @@ export class LinuxInputDriver implements InputDriver {
       case 'double_click':
       case 'right_click':
       case 'middle_click': {
+        const orig = park ? await this.getXdoMouseLocation(opts.signal) : null;
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const button =
           action.type === 'right_click' ? '3' : action.type === 'middle_click' ? '2' : '1';
@@ -131,26 +145,29 @@ export class LinuxInputDriver implements InputDriver {
           action.type === 'double_click'
             ? ['mousemove', '--sync', String(x), String(y), 'click', '--repeat', '2', '--delay', '55', button]
             : ['mousemove', '--sync', String(x), String(y), 'click', button];
+        if (orig) {
+          args.push('mousemove', String(orig.x), String(orig.y));
+        }
         await this.run('xdotool', args, opts.signal);
         break;
       }
       case 'drag': {
         const start = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const end = normToDisplayPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
-        const steps = 10;
-        const stepSec = Math.max(0.012, opts.dragDurationMs / steps / 1000).toFixed(3);
+        const steps = computeContinuousDragSteps(start, end, 120);
+        const stepSec = Math.max(0.003, Math.min(0.015, opts.dragDurationMs / steps / 1000)).toFixed(3);
         const chain: string[] = [
           'mousemove', '--sync', String(start.x), String(start.y),
-          'sleep', '0.040',
-          'mousedown', '1',
           'sleep', '0.030',
+          'mousedown', '1',
+          'sleep', '0.025',
         ];
         for (let i = 1; i <= steps; i++) {
           const ix = Math.round(start.x + ((end.x - start.x) * i) / steps);
           const iy = Math.round(start.y + ((end.y - start.y) * i) / steps);
           chain.push('sleep', stepSec, 'mousemove', '--sync', String(ix), String(iy));
         }
-        chain.push('sleep', '0.040');
+        chain.push('sleep', '0.030');
         chain.push('mouseup', '1');
         try {
           await this.run('xdotool', chain, opts.signal);
@@ -159,11 +176,15 @@ export class LinuxInputDriver implements InputDriver {
           const fallbackChain: string[] = [
             'mousemove', String(start.x), String(start.y),
             'mousedown', '1',
-            'sleep', '0.040',
-            'mousemove', String(end.x), String(end.y),
-            'sleep', '0.040',
-            'mouseup', '1',
+            'sleep', '0.030',
           ];
+          const fbSteps = Math.min(steps, 48);
+          for (let i = 1; i <= fbSteps; i++) {
+            const ix = Math.round(start.x + ((end.x - start.x) * i) / fbSteps);
+            const iy = Math.round(start.y + ((end.y - start.y) * i) / fbSteps);
+            fallbackChain.push('sleep', '0.005', 'mousemove', String(ix), String(iy));
+          }
+          fallbackChain.push('sleep', '0.030', 'mouseup', '1');
           try {
             await this.run('xdotool', fallbackChain, opts.signal);
           } catch {
@@ -268,6 +289,13 @@ export class LinuxInputDriver implements InputDriver {
         await this.run('xdotool', ['key', '--clearmodifiers', '--', key], opts.signal);
         break;
       }
+      case 'key_burst': {
+        const keys = (action.keys ?? []).slice(0, 32).map(mapKeyToXdo);
+        if (keys.length === 0) break;
+        const delayMs = Math.max(10, Math.min(300, Math.round(action.intervalMs ?? 28)));
+        await this.run('xdotool', ['key', '--clearmodifiers', '--delay', String(delayMs), '--', ...keys], opts.signal);
+        break;
+      }
       case 'hotkey': {
         const keys = (action.keys ?? []).map(mapKeyToXdo);
         if (keys.length === 0) break;
@@ -326,6 +354,17 @@ export class LinuxInputDriver implements InputDriver {
         await this.run('ydotool', ['key', `${code}:1`, `${code}:0`], opts.signal);
         break;
       }
+      case 'key_burst': {
+        const codes = (action.keys ?? [])
+          .slice(0, 32)
+          .map((k) => EVDEV_KEYCODES[k.trim().toLowerCase()])
+          .filter((c): c is number => c !== undefined);
+        if (codes.length === 0) break;
+        const seq = codes.flatMap((c) => [`${c}:1`, `${c}:0`]);
+        const delayMs = Math.max(10, Math.min(300, Math.round(action.intervalMs ?? 28)));
+        await this.run('ydotool', ['key', '-d', String(delayMs), ...seq], opts.signal);
+        break;
+      }
       case 'hotkey': {
         const codes = (action.keys ?? [])
           .map((k) => EVDEV_KEYCODES[k.trim().toLowerCase()])
@@ -343,10 +382,17 @@ export class LinuxInputDriver implements InputDriver {
       case 'drag': {
         const start = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const end = normToDisplayPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
+        const steps = computeContinuousDragSteps(start, end, 80);
+        const stepMs = Math.max(4, Math.min(16, Math.round(opts.dragDurationMs / steps)));
         await this.run('ydotool', ['mousemove', '--absolute', '-x', String(start.x), '-y', String(start.y)], opts.signal);
         await this.run('ydotool', ['click', '0x40'], opts.signal);
         try {
-          await this.run('ydotool', ['mousemove', '--absolute', '-x', String(end.x), '-y', String(end.y)], opts.signal);
+          for (let i = 1; i <= steps; i++) {
+            const ix = Math.round(start.x + ((end.x - start.x) * i) / steps);
+            const iy = Math.round(start.y + ((end.y - start.y) * i) / steps);
+            await this.run('ydotool', ['mousemove', '--absolute', '-x', String(ix), '-y', String(iy)], opts.signal);
+            await sleepAbortable(stepMs, opts.signal);
+          }
         } finally {
           await this.run('ydotool', ['click', '0x80']).catch(() => undefined);
         }

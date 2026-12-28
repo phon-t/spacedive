@@ -1,4 +1,4 @@
-import type { ComputerAction, DisplayInfo } from '../../shared/types';
+import type { ComputerAction, DisplayInfo, PointerMode } from '../../shared/types';
 
 export interface InputDriver {
   readonly name: string;
@@ -10,6 +10,7 @@ export interface ExecuteOptions {
   signal: AbortSignal;
   typeCharDelayMs: number;
   dragDurationMs: number;
+  pointerMode?: PointerMode;
   onCursorMove?: (xNorm: number, yNorm: number, label?: string, clicking?: boolean, dragging?: boolean) => void;
 }
 
@@ -68,3 +69,19 @@ export function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 export function checkAborted(signal: AbortSignal): void {
   if (signal.aborted) throw new Error('Aborted');
 }
+
+/**
+ * Computes dense pixel-proportional drag interpolation steps (~4px per step, 24..180)
+ * so brush/pen strokes in paint apps (MS Paint, GIMP, Photoshop, Excalidraw, Freeform)
+ * stay continuous without dotted gaps or skipped segments.
+ */
+export function computeContinuousDragSteps(
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  maxSteps = 180,
+): number {
+  const distPx = Math.hypot(end.x - start.x, end.y - start.y);
+  if (distPx <= 2) return 12;
+  return Math.max(24, Math.min(maxSteps, Math.round(distPx / 4)));
+}
+

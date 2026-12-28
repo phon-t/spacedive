@@ -86,6 +86,41 @@ export function normalizeAppQuery(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').slice(0, 80);
 }
 
+/**
+ * Formats a consistent, safe not-installed message for `focus_app` across all OSes:
+ * - Explicitly tells the model the app is not installed
+ * - Lists verified installed alternatives when available
+ * - Instructs the model NOT to substitute a web version or click first-run/consent prompts without asking
+ */
+export function formatAppNotInstalledMessage(query: string, installedAlternatives: string[]): string {
+  const alts = Array.from(new Set(installedAlternatives.map((a) => a.trim()).filter(Boolean))).slice(0, 8);
+  const altText =
+    alts.length > 0
+      ? ` Installed alternatives available on this machine: ${alts.join(', ')}.`
+      : ' No directly matching installed alternatives were detected.';
+  return `App "${query}" is not installed on this machine.${altText} Inform the user that "${query}" is not installed and offer these installed alternatives. Do NOT substitute a web version in the browser and do NOT click through first-run, consent, cookie, or sign-in prompts without asking the user first.`;
+}
+
+function getAlternativeCategory(query: string): 'paint' | 'browser' | 'editor' | 'terminal' | 'media' | 'general' {
+  const q = query.toLowerCase();
+  if (/paint|photoshop|gimp|krita|figma|illustrator|inkscape|freeform|draw|sketch|canva|procreate|aseprite|pinta|kolourpaint/.test(q)) {
+    return 'paint';
+  }
+  if (/chrome|firefox|edge|safari|brave|arc|opera|vivaldi|browser/.test(q)) {
+    return 'browser';
+  }
+  if (/code|vscode|cursor|notepad|sublime|vim|neovim|gedit|mousepad|kate|word|docs|writer|textedit|obsidian|notion/.test(q)) {
+    return 'editor';
+  }
+  if (/terminal|iterm|powershell|cmd|wt|konsole|kitty|alacritty|wezterm/.test(q)) {
+    return 'terminal';
+  }
+  if (/premiere|davinci|resolve|vlc|obs|spotify|itunes|music|video|capcut|final cut|blender/.test(q)) {
+    return 'media';
+  }
+  return 'general';
+}
+
 function sanitizeExecError(err: unknown): string {
   if (!err) return 'unknown error';
   const raw = err instanceof Error ? err.message : String(err);
@@ -133,6 +168,66 @@ export async function focusOrLaunchApp(
   }
 }
 
+const WIN_CATEGORY_PROBES: Record<ReturnType<typeof getAlternativeCategory>, Array<{ label: string; cmds: string[] }>> = {
+  paint: [
+    { label: 'Paint (mspaint)', cmds: ['mspaint.exe'] },
+    { label: 'GIMP', cmds: ['gimp-2.10.exe', 'gimp.exe'] },
+    { label: 'Krita', cmds: ['krita.exe'] },
+    { label: 'Inkscape', cmds: ['inkscape.exe'] },
+    { label: 'Blender', cmds: ['blender.exe'] },
+  ],
+  browser: [
+    { label: 'Microsoft Edge', cmds: ['msedge.exe'] },
+    { label: 'Google Chrome', cmds: ['chrome.exe'] },
+    { label: 'Firefox', cmds: ['firefox.exe'] },
+    { label: 'Brave', cmds: ['brave.exe'] },
+  ],
+  editor: [
+    { label: 'Notepad', cmds: ['notepad.exe'] },
+    { label: 'VS Code', cmds: ['code.cmd', 'Code.exe'] },
+    { label: 'WordPad', cmds: ['write.exe'] },
+  ],
+  terminal: [
+    { label: 'Windows Terminal', cmds: ['wt.exe'] },
+    { label: 'PowerShell', cmds: ['pwsh.exe', 'powershell.exe'] },
+    { label: 'Command Prompt', cmds: ['cmd.exe'] },
+  ],
+  media: [
+    { label: 'VLC', cmds: ['vlc.exe'] },
+    { label: 'OBS Studio', cmds: ['obs64.exe'] },
+    { label: 'Windows Media Player', cmds: ['wmplayer.exe'] },
+  ],
+  general: [
+    { label: 'File Explorer', cmds: ['explorer.exe'] },
+    { label: 'Notepad', cmds: ['notepad.exe'] },
+    { label: 'Paint', cmds: ['mspaint.exe'] },
+    { label: 'Calculator', cmds: ['calc.exe'] },
+  ],
+};
+
+async function detectWindowsAlternatives(query: string, signal?: AbortSignal): Promise<string[]> {
+  const cat = getAlternativeCategory(query);
+  const probes = WIN_CATEGORY_PROBES[cat];
+  const spec = probes.map((p) => `${p.label}=${p.cmds.join(',')}`).join(';');
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        `$found = @(); foreach ($item in ($env:SD_PROBES -split ';')) { $parts = $item -split '='; $lbl = $parts[0]; $cmds = $parts[1] -split ','; foreach ($c in $cmds) { if (Get-Command $c -ErrorAction SilentlyContinue) { $found += $lbl; break } } }; $found -join '|'`,
+      ],
+      { timeout: 3000, signal, env: { ...process.env, SD_PROBES: spec } },
+    );
+    return stdout.trim().split('|').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 async function focusAppWindows(
   query: string,
   launchIfMissing: boolean,
@@ -171,11 +266,11 @@ if ($match) {
 
 if ($shouldLaunch) {
   try {
-    Start-Process -FilePath $launch | Out-Null
+    Start-Process -FilePath $launch -ErrorAction Stop | Out-Null
     Write-Output "LAUNCHED:$launch"
     exit 0
   } catch {
-    Write-Output "NOT_FOUND:$query"
+    Write-Output "NOT_INSTALLED:$query"
     exit 0
   }
 }
@@ -208,7 +303,40 @@ exit 0
   if (out.startsWith('LAUNCHED:')) {
     return { ok: true, message: `Launched "${query}".`, matchedTitle: query };
   }
+  if (out.startsWith('NOT_INSTALLED:') || launchIfMissing) {
+    const alts = await detectWindowsAlternatives(query, signal);
+    return { ok: false, message: formatAppNotInstalledMessage(query, alts) };
+  }
   return { ok: false, message: `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.` };
+}
+
+const MAC_CATEGORY_PROBES: Record<ReturnType<typeof getAlternativeCategory>, string[]> = {
+  paint: ['Freeform', 'Preview', 'GIMP', 'Krita', 'Affinity Photo 2', 'Pixelmator Pro'],
+  browser: ['Safari', 'Google Chrome', 'Firefox', 'Arc', 'Brave Browser'],
+  editor: ['TextEdit', 'Notes', 'Visual Studio Code', 'Cursor', 'Pages'],
+  terminal: ['Terminal', 'iTerm', 'Warp', 'Ghostty'],
+  media: ['QuickTime Player', 'iMovie', 'VLC', 'OBS', 'Music'],
+  general: ['Finder', 'Notes', 'TextEdit', 'Preview', 'Calculator'],
+};
+
+async function detectMacAlternatives(query: string, signal?: AbortSignal): Promise<string[]> {
+  const { existsSync } = await import('node:fs');
+  const cat = getAlternativeCategory(query);
+  const candidates = MAC_CATEGORY_PROBES[cat];
+  const found: string[] = [];
+  for (const name of candidates) {
+    if (
+      existsSync(`/Applications/${name}.app`) ||
+      existsSync(`/System/Applications/${name}.app`) ||
+      existsSync(`/System/Applications/Utilities/${name}.app`)
+    ) {
+      found.push(name);
+    }
+  }
+  if (found.length === 0 && !signal?.aborted) {
+    return ['Finder', 'Notes', 'TextEdit', 'Preview'];
+  }
+  return found;
 }
 
 async function focusAppMac(
@@ -217,7 +345,7 @@ async function focusAppMac(
   signal?: AbortSignal,
 ): Promise<FocusAppResult> {
   const safeCheck = launchIfMissing
-    ? `on run argv\nset appName to item 1 of argv\ntell application appName to activate\nreturn "FOCUSED:" & appName\nend run`
+    ? `on run argv\nset appName to item 1 of argv\ntry\ntell application appName to activate\nreturn "FOCUSED:" & appName\non error\nreturn "NOT_INSTALLED:" & appName\nend try\nend run`
     : `on run argv\nset appName to item 1 of argv\ntell application "System Events"\nset matches to (every process whose visible is true and (name contains appName))\nif (count of matches) > 0 then\nset frontmost of item 1 of matches to true\nreturn "FOCUSED:" & (name of item 1 of matches)\nend if\nend tell\nreturn "NOT_FOUND:" & appName\nend run`;
 
   const { stdout } = await execFileAsync('osascript', ['-e', safeCheck, query], { timeout: 4000, signal });
@@ -226,7 +354,70 @@ async function focusAppMac(
     const title = out.slice('FOCUSED:'.length).trim();
     return { ok: true, message: `Switched to "${title || query}".`, matchedTitle: title || query };
   }
+  if (out.startsWith('NOT_INSTALLED:') || launchIfMissing) {
+    const alts = await detectMacAlternatives(query, signal);
+    return { ok: false, message: formatAppNotInstalledMessage(query, alts) };
+  }
   return { ok: false, message: `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.` };
+}
+
+const LINUX_CATEGORY_PROBES: Record<ReturnType<typeof getAlternativeCategory>, Array<{ label: string; bins: string[] }>> = {
+  paint: [
+    { label: 'GIMP', bins: ['gimp'] },
+    { label: 'Krita', bins: ['krita'] },
+    { label: 'KolourPaint', bins: ['kolourpaint'] },
+    { label: 'Pinta', bins: ['pinta'] },
+    { label: 'mtPaint', bins: ['mtpaint'] },
+    { label: 'Inkscape', bins: ['inkscape'] },
+    { label: 'LibreOffice Draw', bins: ['lodraw'] },
+  ],
+  browser: [
+    { label: 'Firefox', bins: ['firefox', 'firefox-esr'] },
+    { label: 'Google Chrome', bins: ['google-chrome', 'google-chrome-stable'] },
+    { label: 'Chromium', bins: ['chromium', 'chromium-browser'] },
+    { label: 'Brave', bins: ['brave-browser', 'brave'] },
+  ],
+  editor: [
+    { label: 'VS Code', bins: ['code'] },
+    { label: 'Mousepad', bins: ['mousepad'] },
+    { label: 'gedit', bins: ['gedit'] },
+    { label: 'Kate', bins: ['kate'] },
+    { label: 'nano', bins: ['nano'] },
+  ],
+  terminal: [
+    { label: 'GNOME Terminal', bins: ['gnome-terminal'] },
+    { label: 'XFCE Terminal', bins: ['xfce4-terminal'] },
+    { label: 'Konsole', bins: ['konsole'] },
+    { label: 'xterm', bins: ['xterm'] },
+  ],
+  media: [
+    { label: 'VLC', bins: ['vlc'] },
+    { label: 'OBS Studio', bins: ['obs'] },
+    { label: 'MPV', bins: ['mpv'] },
+  ],
+  general: [
+    { label: 'Files (Nautilus/Thunar)', bins: ['nautilus', 'thunar', 'dolphin'] },
+    { label: 'Text Editor', bins: ['gedit', 'mousepad', 'kate'] },
+    { label: 'Calculator', bins: ['gnome-calculator', 'galculator'] },
+  ],
+};
+
+async function detectLinuxAlternatives(query: string, signal?: AbortSignal): Promise<string[]> {
+  const cat = getAlternativeCategory(query);
+  const probes = LINUX_CATEGORY_PROBES[cat];
+  const found: string[] = [];
+  for (const probe of probes) {
+    for (const bin of probe.bins) {
+      try {
+        await execFileAsync('which', [bin], { timeout: 800, signal });
+        found.push(probe.label);
+        break;
+      } catch {
+        // not installed
+      }
+    }
+  }
+  return found;
 }
 
 async function focusAppLinux(
@@ -277,12 +468,15 @@ async function focusAppLinux(
         // Try next candidate
       }
     }
+    const alts = await detectLinuxAlternatives(query, signal);
+    return {
+      ok: false,
+      message: formatAppNotInstalledMessage(query, alts),
+    };
   }
 
   return {
     ok: false,
-    message: launchIfMissing
-      ? `App "${query}" is not installed on this system (no desktop entry or executable found). Do NOT open a terminal to hunt for it — inform the user and suggest an alternative (e.g. a web app in the browser or another installed app).`
-      : `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.`,
+    message: `App "${query}" is not currently open. Call focus_app with launchIfMissing=true to open it.`,
   };
 }

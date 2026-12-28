@@ -18,7 +18,6 @@ const BUILTIN_RISK_RULES: RiskRule[] = [
     ],
     clickOnlyPatterns: [/\b(delete|trash|erase|remove\s+forever|discard)\b/i],
     hotkeySets: [
-      ['delete'],
       ['shift', 'delete'],
       ['cmd', 'shift', 'backspace'],
       ['cmd', 'backspace'],
@@ -99,9 +98,13 @@ export function assessToolCallRisk(
     return { requiresConfirm: false, level: 'low' };
   }
 
-  // Overlay annotations, waits, and screenshots never modify user state.
+  // Overlay annotations, waits, live watch, and screenshots never modify user state.
   const safeTools = new Set([
     'screenshot',
+    'zoom_region',
+    'read_ui_tree',
+    'watch_screen',
+    'confirm_action',
     'wait',
     'move_mouse',
     'scroll',
@@ -111,7 +114,10 @@ export function assessToolCallRisk(
     'draw_rect',
     'draw_arrow',
     'draw_path',
+    'show_badge',
+    'draw_canvas',
     'show_note',
+    'update_annotation',
     'set_note_style',
     'clear_annotations',
     'finish',

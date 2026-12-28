@@ -5,8 +5,9 @@
  */
 
 export type InstantAction =
-  | { kind: 'scroll'; dy: number; label: string }
+  | { kind: 'scroll'; dy: number; dx?: number; label: string }
   | { kind: 'press_key'; key: string; label: string }
+  | { kind: 'hotkey'; keys: string[]; label: string }
   | { kind: 'focus_app'; app: string; launchIfMissing: boolean; label: string }
   | { kind: 'clear_overlay'; label: string };
 
@@ -19,9 +20,14 @@ const KNOWN_INSTANT_APPS = new Set([
   'terminal', 'powershell', 'cmd', 'command prompt', 'windows terminal', 'iterm', 'iterm2', 'konsole', 'wezterm',
   'explorer', 'file explorer', 'finder', 'nautilus', 'dolphin', 'thunar',
   'calculator', 'calc', 'paint', 'spotify', 'discord', 'slack', 'teams', 'zoom', 'obs', 'vlc', 'word', 'excel', 'powerpoint', 'outlook',
+  'photo booth', 'photobooth', 'freeform', 'premiere', 'photoshop', 'figma', 'notes', 'calendar', 'mail',
 ]);
 
 const UI_NOUNS = /^(the|my|a|an|this|that|it|file|link|url|page|tab|menu|window|app|settings|email|inbox|search|bar|box|panel|sidebar|drawer|dialog|modal|popup|chat|export|save|profile|notifications?|downloads?)\b/i;
+
+function primaryModifier(): string {
+  return process.platform === 'darwin' ? 'cmd' : 'ctrl';
+}
 
 export function parseInstantCommand(rawText: string): InstantAction | null {
   const text = rawText.trim().replace(/[.!]+$/, '').trim();
@@ -29,19 +35,75 @@ export function parseInstantCommand(rawText: string): InstantAction | null {
   if (text.startsWith('/')) return null;
 
   // Clear overlay annotations instantly
-  if (/^(clear|erase|remove)\s+(the\s+)?(overlay|screen|annotations?|drawings?|notes?)$/i.test(text)) {
+  if (/^(clear|erase|remove)\s+(the\s+)?(overlay|screen|annotations?|drawings?|notes?|badges?)$/i.test(text)) {
     return { kind: 'clear_overlay', label: 'Clear overlay' };
   }
 
   // Reject compound or analytical prompts so the full agent handles them
   if (SKIP_WORDS.test(text)) return null;
 
+  // Instant Premiere/Editor/Desktop editing commands (<25ms, 0 LLM calls)
+  if (/^(undo|undo\s+that|go\s+back|revert\s+that)$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), 'z'], label: 'Undo' };
+  }
+  if (/^(redo|redo\s+that)$/i.test(text)) {
+    return {
+      kind: 'hotkey',
+      keys: process.platform === 'darwin' ? ['cmd', 'shift', 'z'] : ['ctrl', 'y'],
+      label: 'Redo',
+    };
+  }
+  if (/^(copy|copy\s+that)$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), 'c'], label: 'Copy' };
+  }
+  if (/^(paste|paste\s+it|paste\s+that)$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), 'v'], label: 'Paste' };
+  }
+  if (/^(new\s+tab|open\s+a?\s*new\s+tab)$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), 't'], label: 'New tab' };
+  }
+  if (/^(close\s+tab|close\s+this\s+tab)$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), 'w'], label: 'Close tab' };
+  }
+  if (/^zoom\s+in$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), '='], label: 'Zoom in' };
+  }
+  if (/^zoom\s+out$/i.test(text)) {
+    return { kind: 'hotkey', keys: [primaryModifier(), '-'], label: 'Zoom out' };
+  }
+  if (/^(snap|tile)\s+(window\s+)?left$/i.test(text)) {
+    return {
+      kind: 'hotkey',
+      keys: process.platform === 'darwin' ? ['ctrl', 'alt', 'left'] : ['super', 'left'],
+      label: 'Tile window left',
+    };
+  }
+  if (/^(snap|tile)\s+(window\s+)?right$/i.test(text)) {
+    return {
+      kind: 'hotkey',
+      keys: process.platform === 'darwin' ? ['ctrl', 'alt', 'right'] : ['super', 'right'],
+      label: 'Tile window right',
+    };
+  }
+  if (/^(play|pause|play\s+pause|toggle\s+play(back)?)$/i.test(text)) {
+    return { kind: 'press_key', key: 'Space', label: 'Play / Pause' };
+  }
+
   // Scroll commands
-  const scrollMatch = text.match(/^scroll\s+(up|down)(?:\s+(\d{1,2}))?$/i);
+  const scrollMatch = text.match(/^scroll\s+(up|down|left|right)(?:\s+(\d{1,2}))?$/i);
   if (scrollMatch) {
-    const dir = scrollMatch[1].toLowerCase() === 'up' ? -1 : 1;
+    const dirWord = scrollMatch[1].toLowerCase();
     const steps = scrollMatch[2] ? Math.max(1, Math.min(20, Number(scrollMatch[2]))) : 5;
-    return { kind: 'scroll', dy: dir * steps, label: `Scroll ${scrollMatch[1].toLowerCase()}` };
+    if (dirWord === 'left' || dirWord === 'right') {
+      return {
+        kind: 'scroll',
+        dy: 0,
+        dx: (dirWord === 'left' ? -1 : 1) * steps,
+        label: `Scroll ${dirWord}`,
+      };
+    }
+    const dir = dirWord === 'up' ? -1 : 1;
+    return { kind: 'scroll', dy: dir * steps, label: `Scroll ${dirWord}` };
   }
 
   if (/^page\s+down$/i.test(text)) {

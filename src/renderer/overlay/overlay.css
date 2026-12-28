@@ -22,19 +22,17 @@
   pointer-events: none;
 }
 
-@keyframes sd-pop-in {
+@keyframes sd-ink-fade {
   from {
     opacity: 0;
-    transform: scale(0.92) translateY(3px);
   }
   to {
     opacity: 1;
-    transform: scale(1) translateY(0);
   }
 }
 
-.sd-ann-enter {
-  animation: sd-pop-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+.sd-svg-enter {
+  animation: sd-ink-fade 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sd-spotlight-wrap {
@@ -42,12 +40,12 @@
   transform: translate(-50%, -50%);
   border-radius: 999px;
   border: 1.5px solid rgba(255, 255, 255, 0.92);
-  box-shadow: 0 0 0 9999px rgba(8, 8, 9, 0.56);
+  box-shadow: 0 0 0 9999px rgba(8, 8, 10, 0.54);
   pointer-events: none;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  transition: left 0.25s cubic-bezier(0.22, 1, 0.36, 1), top 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1), top 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes sd-spot-pulse {
@@ -59,96 +57,206 @@
   position: absolute;
   inset: -6px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.72);
   animation: sd-spot-pulse 2.2s ease-in-out infinite;
   pointer-events: none;
 }
 
-.sd-circle-wrap {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  border-radius: 999px;
-  border-style: solid;
-  pointer-events: none;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-}
-
-.sd-circle-tag {
-  position: absolute;
-  top: -32px;
+/* Crisp Skydive Frosted Glass Tag (shown ONLY when an explicit label exists) */
+.sd-glass-tag {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  background: rgba(20, 20, 21, 0.94);
-  backdrop-filter: blur(12px);
+  gap: 6px;
+  background: rgba(18, 18, 20, 0.84);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   color: #f4f4f5;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
-  letter-spacing: -0.005em;
-  padding: 3px 6px 3px 10px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  letter-spacing: -0.01em;
+  padding: 4px 7px 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   white-space: nowrap;
   pointer-events: auto;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-.sd-circle-tag.static {
-  position: relative;
-  top: 0;
+.sd-spotlight-wrap .sd-glass-tag {
+  position: absolute;
+  top: -36px;
+}
+
+.sd-glass-tag-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .sd-inline-x {
   width: 16px;
   height: 16px;
-  border-radius: 5px;
+  border-radius: 999px;
   border: none;
   background: rgba(255, 255, 255, 0.1);
-  color: #f4f4f5;
+  color: #d4d4d8;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
   pointer-events: auto;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .sd-inline-x:hover,
 .sd-inline-x:focus-visible {
-  background: #dc2626;
-  outline: 1.5px solid #fca5a5;
-  outline-offset: 1px;
+  background: #ef4444;
+  color: #ffffff;
 }
 
+.sd-shape-anchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+  will-change: transform;
+}
+
+/* Skydive Floating Glass Badge / Live Scorecard (e.g. Photo Booth Player Labels & Scores) */
+.sd-glass-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: rgba(16, 16, 18, 0.82);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 14px 36px -8px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #fafafa;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  pointer-events: auto;
+  transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), top 0.22s cubic-bezier(0.22, 1, 0.36, 1), font-size 0.16s ease;
+}
+
+.sd-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+
+.sd-badge-copy {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.sd-badge-title {
+  white-space: nowrap;
+}
+
+.sd-badge-sub {
+  font-size: 0.72em;
+  font-weight: 450;
+  opacity: 0.72;
+}
+
+.sd-badge-val {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.75em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 0.92em;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* Crisp Built-in Vector Icon Stickers (Rock / Paper / Scissors / Trophy / Check etc.) */
+.sd-icon-sticker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  transition: left 0.22s cubic-bezier(0.22, 1, 0.36, 1), top 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sd-icon-sticker-glass {
+  border-radius: 22px;
+  background: rgba(16, 16, 18, 0.78);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 18px 44px -10px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sd-icon-sticker-label {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(16, 16, 18, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f4f5;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+/* Floating Notes & Ephemeral Speech Banners */
 .sd-note {
   position: absolute;
-  max-width: 280px;
-  padding: 9px 13px;
-  border-radius: 10px;
-  border: 1px solid rgba(0, 0, 0, 0.12);
+  max-width: 300px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
   background: #ffffff;
   color: #111827;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.45;
   font-weight: 500;
-  letter-spacing: -0.005em;
-  box-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.6);
+  letter-spacing: -0.01em;
+  box-shadow:
+    0 16px 38px -10px rgba(0, 0, 0, 0.34),
+    0 2px 8px rgba(0, 0, 0, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
   pointer-events: auto;
-  transition: font-size 0.15s ease, max-width 0.15s ease, padding 0.15s ease, opacity 0.25s ease;
+  transition:
+    left 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    font-size 0.16s ease,
+    max-width 0.16s ease,
+    padding 0.16s ease,
+    color 0.16s ease,
+    background-color 0.16s ease,
+    opacity 0.22s ease;
 }
 
 .sd-speech-note {
-  max-width: min(540px, 82vw);
+  max-width: min(520px, 80vw);
   text-align: center;
-  border-radius: 12px;
-  background: #ffffff;
-  color: #111827;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  box-shadow:
-    0 18px 42px -10px rgba(0, 0, 0, 0.42),
-    0 4px 12px -2px rgba(0, 0, 0, 0.18);
+  border-radius: 14px;
   padding: 11px 18px;
 }
 
@@ -160,8 +268,8 @@
 
 .sd-dismiss-btn {
   position: absolute;
-  top: -8px;
-  left: -8px;
+  top: -7px;
+  left: -7px;
   width: 18px;
   height: 18px;
   border-radius: 999px;
@@ -173,36 +281,33 @@
   justify-content: center;
   padding: 0;
   opacity: 0;
-  transform: scale(0.82);
+  transform: scale(0.84);
   transition: opacity 0.14s ease, transform 0.14s ease, background 0.14s ease;
   pointer-events: auto;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
+.sd-dismiss-btn.always-visible {
+  opacity: 0.78;
+  transform: scale(1);
+}
+
 .sd-dismiss-btn.visible,
 .sd-dismiss-btn:focus-visible,
 .sd-note:hover .sd-dismiss-btn,
+.sd-glass-badge:hover .sd-dismiss-btn,
+.sd-icon-sticker:hover .sd-dismiss-btn,
 .sd-pointer-beacon:hover .sd-dismiss-btn {
   opacity: 1;
   transform: scale(1);
 }
 
-.sd-dismiss-btn.always-subtle {
-  opacity: 0.72;
-  transform: scale(0.92);
-}
-
 .sd-dismiss-btn:hover {
-  background: #f43f5e;
-  border-color: #fda4af;
+  background: #ef4444;
+  border-color: #fca5a5;
 }
 
-.sd-shape-anchor {
-  position: absolute;
-  transform: translate(-50%, -120%);
-  pointer-events: auto;
-}
-
+/* Pointer Beacon */
 .sd-pointer-beacon {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -213,11 +318,11 @@
 }
 
 .sd-pointer-dot {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   border-radius: 999px;
   background: currentColor;
-  box-shadow: 0 0 0 2px #0b0f14;
+  box-shadow: 0 0 0 2px rgba(10, 10, 12, 0.85);
 }
 
 @keyframes sd-ping {
@@ -227,7 +332,7 @@
 
 .sd-pointer-ring {
   position: absolute;
-  left: 6px;
+  left: 5.5px;
   top: 50%;
   width: 18px;
   height: 18px;
@@ -237,35 +342,172 @@
 }
 
 .sd-pointer-label {
-  background: rgba(10, 14, 21, 0.94);
-  color: #f8fafc;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 9px;
+  background: rgba(16, 16, 18, 0.88);
+  backdrop-filter: blur(14px);
+  color: #f4f4f5;
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 3px 10px;
   border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
   white-space: nowrap;
 }
 
+/* Skydive-Style Anchored Confirmation Pill Right Next to the Target Button */
+.sd-anchored-confirm {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  pointer-events: none;
+  will-change: transform;
+}
+
+@keyframes sd-target-breathe {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.9; }
+  50% { transform: translate(-50%, -50%) scale(1.22); opacity: 0.4; }
+}
+
+.sd-confirm-target-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 2px solid #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.12);
+  animation: sd-target-breathe 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.sd-confirm-popover {
+  position: absolute;
+  left: 22px;
+  top: -12px;
+  min-width: 248px;
+  max-width: 310px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: rgba(18, 18, 20, 0.92);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  box-shadow:
+    0 20px 48px -10px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: #f4f4f5;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sd-confirm-popover.flip-x {
+  left: auto;
+  right: 22px;
+}
+
+.sd-confirm-popover.flip-y {
+  top: auto;
+  bottom: 14px;
+}
+
+.sd-confirm-pop-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.sd-confirm-pop-icon {
+  color: #f59e0b;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.sd-confirm-pop-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.sd-confirm-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sd-confirm-pop-hint {
+  font-size: 11px;
+  color: #a1a1aa;
+}
+
+.sd-confirm-pop-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sd-pop-allow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: none;
+  background: #fafafa;
+  color: #09090b;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.sd-pop-allow:hover {
+  background: #ffffff;
+}
+
+.sd-pop-deny {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #d4d4d8;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.sd-pop-deny:hover {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.32);
+}
+
+/* GPU-Accelerated Dedicated Virtual Agent Cursor */
 .sd-ai-cursor {
   position: absolute;
+  left: 0;
+  top: 0;
   pointer-events: none;
-  z-index: 50;
-  transition: left 0.045s linear, top 0.045s linear;
-  transform: translate(-2px, -2px);
+  z-index: 55;
+  will-change: transform;
+  transition-property: transform;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sd-ai-cursor.simulated {
-  opacity: 0.62;
+  opacity: 0.65;
 }
 
 .sd-ai-cursor.clicking svg {
-  transform: scale(0.86);
-  transition: transform 0.08s ease;
+  transform: scale(0.84);
+  transition: transform 0.07s ease;
 }
 
 @keyframes sd-ripple {
-  from { transform: translate(-50%, -50%) scale(0.2); opacity: 0.92; }
-  to { transform: translate(-50%, -50%) scale(2.3); opacity: 0; }
+  from { transform: translate(-50%, -50%) scale(0.25); opacity: 0.9; }
+  to { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
 }
 
 .sd-click-ripple {
@@ -276,28 +518,31 @@
   height: 24px;
   border-radius: 999px;
   border: 2px solid;
-  animation: sd-ripple 0.42s ease-out;
+  animation: sd-ripple 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sd-cursor-pill {
   position: absolute;
   left: 18px;
   top: 16px;
-  background: rgba(20, 20, 21, 0.94);
+  background: rgba(16, 16, 18, 0.88);
+  backdrop-filter: blur(14px);
   color: #f4f4f5;
   font-size: 11px;
   font-weight: 500;
+  letter-spacing: -0.01em;
   line-height: 1.3;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: 999px;
   white-space: nowrap;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
 }
 
 .sd-cursor-pill.simulated {
-  background: rgba(20, 20, 21, 0.8);
+  background: rgba(20, 20, 21, 0.78);
   border-style: dashed;
-  border-color: rgba(255, 255, 255, 0.35);
+  border-color: rgba(255, 255, 255, 0.34);
   color: #e4e4e7;
 }
 
@@ -305,12 +550,12 @@
   position: relative;
   display: inline-block;
   line-height: 0;
-  transition: transform 0.08s ease;
+  filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.42));
 }
 
 .sd-vc-glyph.clicking svg {
-  transform: scale(0.86);
-  transition: transform 0.08s ease;
+  transform: scale(0.84);
+  transition: transform 0.07s ease;
 }
 
 .sd-vc-glyph.simulated {
@@ -319,19 +564,22 @@
 
 .sd-cursor-trail-dot {
   position: absolute;
-  width: 6px;
-  height: 6px;
+  left: 0;
+  top: 0;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
-  transform: translate(-50%, -50%);
   pointer-events: none;
   z-index: 48;
-  transition: opacity 0.25s ease;
+  will-change: transform, opacity;
+  transition: opacity 0.22s ease;
 }
 
+/* Interactive Cursor Playground Pad (Settings & Onboarding) */
 .sd-cursor-preview-pad {
   position: relative;
   height: 152px;
-  border-radius: 11px;
+  border-radius: 12px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface-2);
   overflow: hidden;
@@ -346,27 +594,25 @@
 .sd-cp-grid {
   position: absolute;
   inset: 0;
-  background-image:
-    linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
-  background-size: 24px 24px;
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
   opacity: 0.55;
   pointer-events: none;
 }
 
 .sd-cp-hint {
   position: absolute;
-  right: 10px;
-  bottom: 8px;
-  font-size: 10.5px;
+  right: 12px;
+  bottom: 9px;
+  font-size: 11px;
   color: var(--text-muted);
   pointer-events: none;
 }
 
 .sd-cp-trail {
   position: absolute;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   transform: translate(-50%, -50%);
   pointer-events: none;
@@ -374,6 +620,6 @@
 
 .sd-cp-cursor-wrap {
   position: absolute;
-  transition: left 0.42s cubic-bezier(0.22, 1, 0.36, 1), top 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: left 0.34s cubic-bezier(0.22, 1, 0.36, 1), top 0.34s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
 }

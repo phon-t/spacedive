@@ -76,9 +76,11 @@ export interface OverlayStyle {
 export type CursorShape = 'skydive' | 'arrow' | 'dot' | 'crosshair' | 'ring';
 export type CursorSize = 'sm' | 'md' | 'lg' | 'xl';
 export type CursorLook = 'obsidian' | 'paper' | 'amber' | 'emerald' | 'cobalt' | 'rose' | 'custom';
+export type PointerMode = 'parked' | 'system';
 export type AccentPreset = 'monochrome' | 'amber' | 'emerald' | 'cobalt' | 'rose';
 export type HudCornerStyle = 'pill' | 'rounded';
 export type HudWidthPreset = 'slim' | 'standard' | 'wide';
+export type HudEmblem = 'orb' | 'mascot';
 
 export type MascotPaletteId = 'crimson' | 'mono' | 'blue' | 'violet' | 'emerald' | 'solar' | 'custom';
 export type MascotEyeStyle = 'oval' | 'spikey';
@@ -106,6 +108,8 @@ export interface CursorStyle {
   size: CursorSize;
   look: CursorLook;
   customColor?: string;
+  /** 'parked' = independent virtual agent cursor that keeps user's real OS pointer parked; 'system' = moves system cursor directly. */
+  pointerMode?: PointerMode;
   showLabel: boolean;
   showRipple: boolean;
   showTrail: boolean;
@@ -116,8 +120,10 @@ export interface HudAppearance {
   /** Surface opacity for the floating bar & drawer (0.6..0.98). */
   opacity: number;
   corner: HudCornerStyle;
-  /** When true, rest as a tiny Skydive-style SpaceDive logo and expand to chatbar on hover. */
+  /** When true, rest as a sleek floating orb/emblem and expand to command bar on hover. */
   autoCollapse?: boolean;
+  /** Visual emblem in the floating pill: refined optical 'orb' (default) or legacy 'mascot'. */
+  emblem?: HudEmblem;
 }
 
 export interface HotkeyConfig {
@@ -233,7 +239,19 @@ export interface RiskAssessment {
   reason?: string;
 }
 
-export type AnnotationKind = 'pointer' | 'circle' | 'rect' | 'arrow' | 'path' | 'note' | 'spotlight';
+export type AnnotationKind =
+  | 'pointer'
+  | 'circle'
+  | 'ellipse'
+  | 'rect'
+  | 'line'
+  | 'arrow'
+  | 'path'
+  | 'svg_path'
+  | 'note'
+  | 'badge'
+  | 'icon'
+  | 'spotlight';
 
 export interface StepEvent {
   id: string;
@@ -252,14 +270,35 @@ export interface OverlayPoint {
 export interface OverlayAnnotation {
   id: string;
   kind: AnnotationKind;
+  /** Optional group ID so multi-stroke sketches/diagrams/scoreboards update or clear atomically. */
+  groupId?: string;
   x: number; // Normalized 0..1
   y: number; // Normalized 0..1
-  x2?: number; // For arrow/rect end
+  x2?: number; // For arrow/rect/line end
   y2?: number;
   radius?: number; // Normalized radius relative to min(width, height)
-  points?: OverlayPoint[]; // For freehand path
+  rx?: number; // Normalized horizontal radius for ellipse
+  ry?: number; // Normalized vertical radius for ellipse
+  points?: OverlayPoint[]; // For freehand ink path
+  /** Normalized 0..1000 SVG path command string for expressive vector drawings. */
+  svgPath?: string;
+  /** Smooth Catmull-Rom Bezier curve fitting for paths (default true). */
+  smooth?: boolean;
+  /** Graceful curved arc for arrows. */
+  curved?: boolean;
+  /** Optional fill color and opacity for shapes/paths. */
+  fill?: string;
+  fillOpacity?: number;
+  dashed?: boolean;
+  closed?: boolean;
+  /** Built-in crisp vector icon name (rock, paper, scissors, check, cross, star, heart, trophy, camera, spark, thumbs_up, warning). */
+  iconName?: string;
   text?: string;
   label?: string;
+  /** Floating glass badge/scoreboard value & subtitle (e.g. score "0" -> "1"). */
+  badgeValue?: string;
+  badgeSubtitle?: string;
+  align?: 'left' | 'center' | 'right';
   color?: string;
   background?: string;
   textColor?: string;
@@ -283,6 +322,10 @@ export interface ActionCursorState {
   label?: string;
   clicking?: boolean;
   dragging?: boolean;
+  dragFromX?: number;
+  dragFromY?: number;
+  glideMs?: number;
+  pointerMode?: PointerMode;
   simulated?: boolean;
   mode: SessionMode;
 }
@@ -298,6 +341,7 @@ export interface ComputerAction {
     | 'scroll'
     | 'type_text'
     | 'press_key'
+    | 'key_burst'
     | 'hotkey'
     | 'wait';
   /** Normalized 0..1 coordinates when targeting a point. */
@@ -310,6 +354,7 @@ export interface ComputerAction {
   text?: string;
   key?: string;
   keys?: string[];
+  intervalMs?: number;
   durationMs?: number;
   label?: string;
 }
@@ -320,6 +365,9 @@ export interface PendingConfirmation {
   summary: string;
   risk: RiskAssessment;
   toolCall: ToolCall;
+  /** Normalized 0..1 target coordinates so the review pill anchors directly beside the button on screen (e.g. Gmail Send). */
+  x?: number;
+  y?: number;
   createdAt: number;
   expiresAt?: number;
 }
@@ -381,6 +429,7 @@ export interface SessionSnapshot {
   visionEnabled?: boolean;
   dryRun?: boolean;
   canRetry?: boolean;
+  voiceError?: boolean;
   skippedFrames?: number;
   overlayStyle: OverlayStyle;
   cursorStyle?: CursorStyle;

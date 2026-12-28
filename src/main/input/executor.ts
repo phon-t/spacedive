@@ -1,5 +1,5 @@
 import { ACTION_SPEED_PROFILES } from '../../shared/defaults';
-import type { ActionSpeed, ComputerAction, DisplayInfo } from '../../shared/types';
+import type { ActionSpeed, ComputerAction, DisplayInfo, PointerMode } from '../../shared/types';
 import { LinuxInputDriver } from './linux';
 import { MacOSInputDriver } from './macos';
 import { MockInputDriver } from './mock';
@@ -14,6 +14,10 @@ export interface ExecutorHooks {
     label?: string;
     clicking?: boolean;
     dragging?: boolean;
+    dragFromX?: number;
+    dragFromY?: number;
+    glideMs?: number;
+    pointerMode?: PointerMode;
     simulated?: boolean;
   }) => void;
   getPhysicalCursor?: () => { x: number; y: number } | null;
@@ -82,16 +86,16 @@ export class ActionExecutor {
         label: undefined,
         clicking: false,
         dragging: false,
+        dragFromX: undefined,
+        dragFromY: undefined,
       });
-    }, 3200);
+    }, 3600);
   }
 
   /**
    * Robust human-input priority check that prevents false pauses from DPI rounding,
-   * edge clamping, drag settle lag, or trackpad micro-jitter:
-   * - Respects a 450ms settle grace window (900ms after drags) after SpaceDive places the mouse
-   * - Compares against the ACTUAL OS cursor read after postActionDelayMs
-   * - Requires 2 consecutive drift samples (> thresholdPx) OR a decisive jump (> 130px)
+   * edge clamping, drag settle lag, or trackpad micro-jitter.
+   * Only active in 'system' pointer mode (in 'parked' mode, user's own mouse is never hijacked!).
    */
   private checkHumanTakeover(thresholdPx = 72): boolean {
     if (!this.lastPlacedPx || !this.hooks.getPhysicalCursor) return false;
@@ -125,6 +129,7 @@ export class ActionExecutor {
       speed: ActionSpeed;
       driverMode: 'auto' | 'native' | 'mock';
       dryRun: boolean;
+      pointerMode?: PointerMode;
       humanInputPriority: boolean;
       mouseTakeoverThresholdPx?: number;
       signal: AbortSignal;
@@ -132,6 +137,7 @@ export class ActionExecutor {
   ): Promise<{ driverUsed: string; supersededByHuman: boolean }> {
     const profile = ACTION_SPEED_PROFILES[options.speed];
     const driver = await this.resolveDriver(options.driverMode, options.dryRun);
+    const pointerMode: PointerMode = options.pointerMode ?? 'parked';
     const isPointerAction =
       action.x !== undefined && action.y !== undefined && action.type !== 'wait';
     const threshold = Math.max(36, options.mouseTakeoverThresholdPx ?? 72);
@@ -141,7 +147,9 @@ export class ActionExecutor {
       this.hideCursorTimer = undefined;
     }
 
-    if (options.humanInputPriority && driver.name !== 'mock-simulator') {
+    // In 'system' pointer mode, yield immediately when physical mouse moves.
+    // In 'parked' mode, the user's real cursor stays parked and free at all times.
+    if (options.humanInputPriority && pointerMode === 'system' && driver.name !== 'mock-simulator') {
       if (this.checkHumanTakeover(threshold)) {
         return { driverUsed: driver.name, supersededByHuman: true };
       }
@@ -152,38 +160,42 @@ export class ActionExecutor {
     if (isPointerAction) {
       const targetX = action.x!;
       const targetY = action.y!;
-      const steps = Math.max(1, Math.round(profile.cursorGlideMs / 24));
-      const fromX = this.lastX;
-      const fromY = this.lastY;
+      const isDrag = action.type === 'drag';
+      const destX = isDrag ? (action.endX ?? targetX) : targetX;
+      const destY = isDrag ? (action.endY ?? targetY) : targetY;
 
-      for (let i = 1; i <= steps; i++) {
-        checkAborted(options.signal);
-        const t = i / steps;
-        const ease = 1 - Math.pow(1 - t, 3);
-        const ix = fromX + (targetX - fromX) * ease;
-        const iy = fromY + (targetY - fromY) * ease;
-        this.hooks.onCursorUpdate?.({
-          visible: true,
-          x: ix,
-          y: iy,
-          label: isSimulated ? `Simulated · ${action.label ?? action.type}` : action.label,
-          clicking: false,
-          dragging: action.type === 'drag',
-          simulated: isSimulated,
-        });
-        if (steps > 1) {
-          await sleepAbortable(Math.round(profile.cursorGlideMs / steps), options.signal);
-        }
+      // Non-blocking GPU cursor glide: emit target + transition duration directly to the overlay
+      // instead of stalling execution in a JS sleep loop.
+      this.hooks.onCursorUpdate?.({
+        visible: true,
+        x: targetX,
+        y: targetY,
+        label: isSimulated ? `Simulated · ${action.label ?? action.type}` : action.label,
+        clicking: action.type.includes('click'),
+        dragging: isDrag,
+        dragFromX: isDrag ? targetX : undefined,
+        dragFromY: isDrag ? targetY : undefined,
+        glideMs: profile.cursorGlideMs,
+        pointerMode,
+        simulated: isSimulated,
+      });
+
+      if (profile.preClickPauseMs > 0 && action.type.includes('click')) {
+        await sleepAbortable(profile.preClickPauseMs, options.signal);
       }
 
-      if (action.type.includes('click')) {
-        await sleepAbortable(profile.preClickPauseMs, options.signal);
+      if (isDrag) {
         this.hooks.onCursorUpdate?.({
           visible: true,
-          x: targetX,
-          y: targetY,
-          label: isSimulated ? `Simulated · ${action.label ?? action.type}` : action.label,
-          clicking: true,
+          x: destX,
+          y: destY,
+          label: isSimulated ? `Simulated · ${action.label ?? 'Drag'}` : action.label,
+          clicking: false,
+          dragging: true,
+          dragFromX: targetX,
+          dragFromY: targetY,
+          glideMs: Math.max(80, profile.dragDurationMs),
+          pointerMode,
           simulated: isSimulated,
         });
       }
@@ -191,23 +203,28 @@ export class ActionExecutor {
 
     checkAborted(options.signal);
 
-    await driver.execute(action, display, {
-      signal: options.signal,
-      typeCharDelayMs: profile.typeCharDelayMs,
-      dragDurationMs: profile.dragDurationMs,
-    });
+    // In 'parked' mode, move_mouse only moves SpaceDive's dedicated virtual cursor (never hijacks user's OS mouse).
+    const skipOsForParkedMove = pointerMode === 'parked' && action.type === 'move_mouse';
+    if (!skipOsForParkedMove) {
+      await driver.execute(action, display, {
+        signal: options.signal,
+        typeCharDelayMs: profile.typeCharDelayMs,
+        dragDurationMs: profile.dragDurationMs,
+        pointerMode,
+      });
+    }
 
-    await sleepAbortable(profile.postActionDelayMs, options.signal);
+    if (profile.postActionDelayMs > 0) {
+      await sleepAbortable(profile.postActionDelayMs, options.signal);
+    }
 
-    // Record baseline AFTER postActionDelayMs settles, using the ACTUAL OS cursor reading
-    // so DPI scaling, X11 drag latency, or edge clamping never falsely triggers "mouse moved".
     if (isPointerAction) {
       const finalX = action.type === 'drag' ? action.endX ?? action.x! : action.x!;
       const finalY = action.type === 'drag' ? action.endY ?? action.y! : action.y!;
       this.lastX = finalX;
       this.lastY = finalY;
 
-      if (!isSimulated) {
+      if (!isSimulated && pointerMode === 'system') {
         const actualCursor = this.hooks.getPhysicalCursor?.();
         this.lastPlacedPx = actualCursor ?? normToDisplayPx(finalX, finalY, display);
         this.lastPlacedAt = Date.now();
@@ -222,6 +239,10 @@ export class ActionExecutor {
         label: isSimulated ? 'Simulated' : undefined,
         clicking: false,
         dragging: false,
+        dragFromX: undefined,
+        dragFromY: undefined,
+        glideMs: 60,
+        pointerMode,
         simulated: isSimulated,
       });
       this.scheduleCursorHide();

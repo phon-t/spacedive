@@ -66,6 +66,64 @@
   border-color: var(--text-secondary);
 }
 
+/* Optical Orb resting dock — refined spatial glass lens */
+.sd-orb-dock {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--bg-hud);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-hud), var(--specular-top);
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  cursor: grab;
+  overflow: visible;
+}
+
+.sd-orb-dock:hover {
+  transform: scale(1.05);
+  border-color: var(--text-secondary);
+}
+
+.sd-orb-handle {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  border-radius: 999px;
+  transition: background 0.14s ease;
+}
+
+.sd-orb-handle:hover {
+  background: var(--bg-hover);
+}
+
+.sd-optical-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+@keyframes sd-orb-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.sd-orb-arc {
+  transform-origin: 20px 20px;
+  animation: sd-orb-spin 1.15s linear infinite;
+}
+
+.sd-hud-shell.is-dragging .sd-orb-dock,
+.sd-hud-shell.is-dragging .sd-orb-handle {
+  cursor: grabbing !important;
+}
+
 .sd-mascot-dock {
   width: 78px;
   height: 84px;
@@ -170,7 +228,7 @@
   animation: sd-dot-pulse 1.1s ease-in-out infinite;
 }
 
-/* Skydive-style live Step Pill directly below the SpaceDive logo */
+/* Skydive-style live Step Pill directly below the SpaceDive emblem */
 .sd-step-pill {
   display: inline-flex;
   align-items: center;
@@ -179,8 +237,8 @@
   padding: 5px 10px 5px 11px;
   border-radius: 999px;
   background: var(--bg-hud);
-  backdrop-filter: blur(20px) saturate(140%);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-card), var(--specular-top);
   font-size: 11.5px;
@@ -220,6 +278,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+.sd-step-ms {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .sd-step-stop {
@@ -581,26 +646,27 @@
   text-align: right;
 }
 
-/* Restrained Confirmation Strip (tiny 6px amber dot, zero giant warning box) */
+/* Restrained Confirmation Strip (tiny 6px amber dot, clean vertical stack in slim HUD) */
 .sd-confirm-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 10px 12px 10px 14px;
-  border-radius: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 14px;
   background: var(--bg-hud);
-  backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-hud);
+  box-shadow: var(--shadow-hud), var(--specular-top);
 }
 
 .sd-confirm-body {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
-  flex: 1;
+  width: 100%;
 }
 
 .sd-confirm-dot {
@@ -614,6 +680,7 @@
 
 .sd-confirm-copy {
   min-width: 0;
+  flex: 1;
 }
 
 .sd-confirm-summary {
@@ -621,21 +688,22 @@
   font-size: 12.5px;
   font-weight: 550;
   color: var(--text-primary);
-  line-height: 1.35;
+  line-height: 1.38;
 }
 
 .sd-confirm-reason {
   margin: 2px 0 0;
   font-size: 11.5px;
   color: var(--text-secondary);
-  line-height: 1.35;
+  line-height: 1.38;
 }
 
 .sd-confirm-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 .sd-btn-confirm {
@@ -969,15 +1037,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 10px;
   border-top: 1px solid var(--border-subtle);
 }
 
 .sd-speed-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .sd-seg {
@@ -991,9 +1061,9 @@
 .sd-seg button {
   border: none;
   background: transparent;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
-  padding: 3px 7px;
+  padding: 3px 6px;
   border-radius: 4px;
   color: var(--text-muted);
 }
@@ -1007,9 +1077,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
-  padding: 4px 8px;
+  padding: 4px 7px;
   border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: transparent;

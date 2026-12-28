@@ -3,63 +3,63 @@
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
 
-  /* Option A — Graphite Precision (Dark Default, Raycast × Linear) */
-  --bg-canvas: #0f0f10;
-  --bg-sidebar: #111112;
-  --bg-surface: #161617;
-  --bg-surface-2: #1c1c1e;
-  --bg-surface-elevated: #222224;
-  --bg-hud: rgba(20, 20, 21, 0.86);
-  --bg-hud-solid: #141415;
-  --bg-meta: rgba(255, 255, 255, 0.03);
+  /* Spatial Instrument — Graphite Glass (macOS Tahoe × Linear × Skydive) */
+  --bg-canvas: #0b0b0d;
+  --bg-sidebar: #101012;
+  --bg-surface: #141416;
+  --bg-surface-2: #1a1a1d;
+  --bg-surface-elevated: #232327;
+  --bg-hud: rgba(18, 18, 21, 0.86);
+  --bg-hud-solid: #131316;
+  --bg-meta: rgba(255, 255, 255, 0.028);
   --bg-input: transparent;
-  --bg-input-box: rgba(255, 255, 255, 0.035);
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: #222224;
+  --bg-input-box: rgba(255, 255, 255, 0.04);
+  --bg-hover: rgba(255, 255, 255, 0.065);
+  --bg-active: rgba(255, 255, 255, 0.1);
 
-  --border-subtle: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.13);
-  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 
-  --text-primary: #f4f4f5;
+  --text-primary: #f5f5f7;
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
 
-  /* Monochrome Primary Accent (Zero Neon Cyan) */
-  --accent: #f4f4f5;
+  /* Crisp Monochrome Primary Accent */
+  --accent: #f5f5f7;
   --accent-deep: #e4e4e7;
-  --accent-soft: rgba(255, 255, 255, 0.08);
-  --accent-border: rgba(255, 255, 255, 0.22);
+  --accent-soft: rgba(255, 255, 255, 0.09);
+  --accent-border: rgba(255, 255, 255, 0.24);
   --accent-ink: #09090b;
 
   /* Restrained Functional Signal Dots Only */
   --status-ok: #22c55e;
-  --status-act: #e4e4e7;
+  --status-act: #f5f5f7;
   --status-act-soft: rgba(255, 255, 255, 0.09);
   --status-act-border: rgba(255, 255, 255, 0.22);
 
-  --status-warn: #eab308;
+  --status-warn: #f59e0b;
   --status-warn-ink: #18181b;
-  --status-warn-soft: rgba(234, 179, 8, 0.12);
-  --status-warn-border: rgba(234, 179, 8, 0.32);
+  --status-warn-soft: rgba(245, 158, 11, 0.12);
+  --status-warn-border: rgba(245, 158, 11, 0.34);
 
   --status-danger: #f87171;
-  --status-danger-soft: rgba(248, 113, 113, 0.1);
-  --status-danger-border: rgba(248, 113, 113, 0.28);
+  --status-danger-soft: rgba(248, 113, 113, 0.12);
+  --status-danger-border: rgba(248, 113, 113, 0.3);
 
   --shadow-hud:
-    0 24px 60px -16px rgba(0, 0, 0, 0.65),
-    0 4px 16px -4px rgba(0, 0, 0, 0.4),
-    0 0 0 1px rgba(255, 255, 255, 0.09);
+    0 24px 64px -14px rgba(0, 0, 0, 0.72),
+    0 6px 20px -4px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.1);
   --shadow-window:
-    0 28px 72px -18px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-card: 0 8px 24px -10px rgba(0, 0, 0, 0.45);
+    0 28px 72px -18px rgba(0, 0, 0, 0.76),
+    0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-card: 0 10px 28px -10px rgba(0, 0, 0, 0.48);
 
-  --radius-sm: 6px;
-  --radius-md: 9px;
-  --radius-lg: 12px;
-  --radius-xl: 14px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 13px;
+  --radius-xl: 16px;
 }
 
 /* Option B — Paper & Ink (Warm Light Mode, Things 3 × Granola) */

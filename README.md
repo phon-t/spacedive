@@ -11,16 +11,17 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 ---
 ## Download
 
-**Windows:** grab a file from the [latest release](https://github.com/phon-t/spacedive/releases/latest):
-- `SpaceDive-Setup-0.1.15.exe` (recommended) — installer with uninstall support and 1-click in-app updates.
-- `SpaceDive-0.1.15-portable.exe` — standalone portable app, no install needed.
+**Windows (10/11 x64)** — download from the [latest release](https://github.com/phon-t/spacedive/releases/latest):
+- **`SpaceDive-Setup-0.2.0.exe` (Recommended)** — clean installer with Start Menu/Desktop shortcuts, Add/Remove Programs uninstall, and 1-click in-app updates.
+- **`SpaceDive-0.2.0-portable.exe`** — standalone portable `.exe` (no install needed; just download and run).
 
-(macOS/Linux builds can be made from source, see below.)
+*(macOS and Linux builds can be built from source — see Build Installers below.)*
 
-> **Windows SmartScreen notice:** The `.exe` files are currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch it, click **More info → Run anyway**. You can verify file integrity against `SHA256SUMS.txt` on the release page:
+> **Windows SmartScreen notice:** Release binaries are currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch, click **More info → Run anyway**. You can verify integrity against `SHA256SUMS.txt` on the release page:
 >
 > ```powershell
-> Get-FileHash .\SpaceDive-Setup-0.1.15.exe -Algorithm SHA256
+> Get-FileHash .\SpaceDive-Setup-0.2.0.exe -Algorithm SHA256
+> Get-FileHash .\SpaceDive-0.2.0-portable.exe -Algorithm SHA256
 > ```
 >
 > Maintainers can enable automatic Authenticode signing by setting `CSC_LINK` and `CSC_KEY_PASSWORD` secrets in GitHub Actions.
@@ -28,7 +29,7 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 First run: open **Settings → Providers** and paste an API key (OpenAI, Anthropic, Gemini, OpenRouter, or a local Ollama/LM Studio endpoint). No key is bundled.
 
 ### Architecture Note (Screen Capture)
-SpaceDive currently captures screenshots per step with `FrameDiffDetector` (skipping unchanged frames to minimize latency and token cost) rather than streaming a continuous live video feed for REST providers. Live WebSocket/audio streaming is supported on OpenAI Realtime (`gpt-realtime-2.1`) and Gemini Live (`gemini-live-1`). Continuous video-feed reactions for REST models are tracked as a future enhancement.
+SpaceDive captures screenshots per step with `FrameDiffDetector` (skipping unchanged frames to minimize latency and token cost) and supports `watch_screen` change-driven polling for REST providers, plus live WebSocket audio/frame streaming on OpenAI Realtime (`gpt-realtime-2.1`) and Gemini Live (`gemini-live-1`). Sensitive secrets (API keys, JWTs, PEM keys, SSNs, card numbers) are masked locally by `PrivacyShield` before context is sent to any provider.
 
 ## Features
 
@@ -39,17 +40,16 @@ SpaceDive currently captures screenshots per step with `FrameDiffDetector` (skip
   - **OpenAI-Compatible REST APIs** (OpenAI, OpenRouter, Ollama, LM Studio, vLLM, Groq, DeepSeek, Mistral, or any custom endpoint)
   - **Anthropic Messages API** (Claude computer-use & vision tool calls)
   - **Google Gemini REST API** (`generateContent` multimodal function calling)
-- **Transparent Click-Through Overlay** — AI pointer cursor, click ripple, circles, rectangles, arrows, freehand drawings, and floating notes with customizable colors. Hover any mark and click `×` in the upper-left corner to dismiss it, or ask SpaceDive to clear all.
-- **Act Mode vs. Teach Mode** — Execute clicks/typing/hotkeys directly in **Act** mode, or switch to **Teach** mode where mutating OS inputs are hard-blocked and SpaceDive guides you visually with pointers and notes.
-- **Human Input Priority & Instant Kill Switch**:
-  - Press **`Esc` twice within 1 second** to abort immediately.
-  - Global hotkey **`Ctrl+Shift+Space`** (`⌘⇧Space`) to open, toggle, or stop.
-  - Say/type **"stop"** to halt immediately.
-  - Moving your physical mouse supersedes SpaceDive and pauses execution.
-- **Safety Review Gate** — Pauses before destructive file actions, sending messages/emails, payments, exports/publishes, shell commands, or passwords. Also parses natural-language rules from your custom instructions (e.g., *"Ask before deleting clips. Never export without asking."*).
-- **Dual Speed Controls** — Independent **Action Speed** (`Deliberate` / `Balanced` / `Fast`) and **Model Speed** (`Default` / `Fastest`).
+- **Glass & Ink Click-Through Overlay** — 1:1 pixel-space SVG canvas with Catmull-Rom smooth Bezier ink, curved arrows, 12 built-in vector icons, floating glass scorecards (`show_badge`), `draw_canvas`, and auto-expiring notes (`24s` default) with always-visible `×` close buttons.
+- **Act Mode vs. Guide (Teach) Mode** — Execute clicks/typing/hotkeys/continuous paint strokes directly in **Act** mode, or switch to **Guide** mode where mutating OS inputs are hard-blocked and SpaceDive guides you visually.
+- **Independent Parked Cursor & Human Input Priority**:
+  - **Independent (Parked) mode (default)**: SpaceDive glides its own dedicated virtual cursor on the overlay and performs OS clicks/scrolls/drags atomically, immediately restoring your physical mouse pointer where you left it. Because your physical mouse is never hijacked, mouse-takeover auto-pause is intentionally bypassed in Parked mode.
+  - **System Cursor mode**: Moves your OS pointer directly and automatically **pauses with a Resume button** whenever you move your physical mouse (`humanInputPriority`), while agent drag endpoints are baselined so drags never trigger false pauses.
+  - **Instant Kill Switches**: Press **`Esc` twice within 1 second**, press **`Ctrl+Shift+Space`** (`⌘⇧Space`), or say/type **"stop"** to halt immediately.
+- **Anchored Safety Review Gate** — Hovers the virtual cursor on risky targets (destructive deletes, sending messages/emails, payments, exports, shell commands) with an anchored review pill supporting click or spoken approval (`"go ahead"`), and pauses cleanly with a **Resume** button after **Deny**.
+- **Dual Speed Controls** — Independent **Action Speed** (`Deliberate` / `Balanced` / `Fast`), rapid `press_keys_burst`, zero-LLM instant commands (`undo`, `redo`, `copy`, `paste`, `tile left/right`, `scroll`), and **Model Speed** (`Default` / `Fastest`).
 - **Custom Instructions & Resettable Memory** — Editable system instructions and durable memory list with one-click reset.
-- **Privacy First** — Screenshots and microphone audio live strictly in ephemeral RAM buffers and are pruned aggressively. Never written to disk.
+- **Privacy First** — Screenshots and microphone audio live strictly in ephemeral RAM buffers and are pruned aggressively. Never written to disk. Local secret redaction strips keys/tokens/PII from UI-tree context.
 
 ---
 

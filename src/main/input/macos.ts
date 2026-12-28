@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ComputerAction, DisplayInfo } from '../../shared/types';
-import { checkAborted, normToDisplayPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
+import { checkAborted, computeContinuousDragSteps, normToDisplayPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
 
 const execFileAsync = promisify(execFile);
 
@@ -44,6 +44,13 @@ export class MacOSInputDriver implements InputDriver {
 
   async execute(action: ComputerAction, display: DisplayInfo, opts: ExecuteOptions): Promise<void> {
     checkAborted(opts.signal);
+    const park = opts.pointerMode !== 'system';
+    const saveOrig = park
+      ? `const __origEv = $.CGEventCreate(null); const __origPt = $.CGEventGetLocation(__origEv);`
+      : '';
+    const restoreOrig = park
+      ? `$.CGWarpMouseCursorPosition(__origPt); $.CGAssociateMouseAndMouseCursorPosition(true);`
+      : '';
 
     switch (action.type) {
       case 'move_mouse': {
@@ -68,18 +75,23 @@ export class MacOSInputDriver implements InputDriver {
         const clicks = action.type === 'double_click' ? 2 : 1;
         await this.runJxa(`
           ObjC.import('ApplicationServices');
+          ${saveOrig}
           const pt = $.CGPointMake(${x}, ${y});
-          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
-          delay(0.02);
-          for (let c = 1; c <= ${clicks}; c++) {
-            const d = $.CGEventCreateMouseEvent(null, ${down}, pt, ${btn});
-            $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, c);
-            $.CGEventPost($.kCGHIDEventTap, d);
-            delay(0.025);
-            const u = $.CGEventCreateMouseEvent(null, ${up}, pt, ${btn});
-            $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, c);
-            $.CGEventPost($.kCGHIDEventTap, u);
-            if (c < ${clicks}) delay(0.05);
+          try {
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
+            delay(0.008);
+            for (let c = 1; c <= ${clicks}; c++) {
+              const d = $.CGEventCreateMouseEvent(null, ${down}, pt, ${btn});
+              $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, c);
+              $.CGEventPost($.kCGHIDEventTap, d);
+              delay(0.012);
+              const u = $.CGEventCreateMouseEvent(null, ${up}, pt, ${btn});
+              $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, c);
+              $.CGEventPost($.kCGHIDEventTap, u);
+              if (c < ${clicks}) delay(0.045);
+            }
+          } finally {
+            ${restoreOrig}
           }
         `, opts.signal);
         break;
@@ -87,13 +99,17 @@ export class MacOSInputDriver implements InputDriver {
       case 'drag': {
         const start = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const end = normToDisplayPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
-        const steps = 10;
-        const stepDelaySec = Math.max(0.01, opts.dragDurationMs / steps / 1000);
+        const steps = computeContinuousDragSteps(start, end, 140);
+        const stepDelaySec = Math.max(0.002, Math.min(0.012, opts.dragDurationMs / steps / 1000));
         await this.runJxa(`
           ObjC.import('ApplicationServices');
+          ${saveOrig}
           const p0 = $.CGPointMake(${start.x}, ${start.y});
           const p1 = $.CGPointMake(${end.x}, ${end.y});
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, p0, $.kCGMouseButtonLeft));
+          delay(0.012);
           $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p0, $.kCGMouseButtonLeft));
+          delay(0.012);
           try {
             for (let i = 1; i <= ${steps}; i++) {
               const p = $.CGPointMake(p0.x + (p1.x - p0.x) * i / ${steps}, p0.y + (p1.y - p0.y) * i / ${steps});
@@ -102,6 +118,7 @@ export class MacOSInputDriver implements InputDriver {
             }
           } finally {
             $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p1, $.kCGMouseButtonLeft));
+            ${restoreOrig}
           }
         `, opts.signal);
         break;
@@ -114,10 +131,15 @@ export class MacOSInputDriver implements InputDriver {
         const dx = rawDx === 0 ? 0 : rawDx > 0 ? Math.max(1, finiteInt(rawDx)) : Math.min(-1, finiteInt(rawDx));
         await this.runJxa(`
           ObjC.import('ApplicationServices');
+          ${saveOrig}
           const pt = $.CGPointMake(${x}, ${y});
-          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
-          const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, ${dy}, ${dx});
-          $.CGEventPost($.kCGHIDEventTap, ev);
+          try {
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, $.kCGMouseButtonLeft));
+            const ev = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, ${dy}, ${dx});
+            $.CGEventPost($.kCGHIDEventTap, ev);
+          } finally {
+            ${restoreOrig}
+          }
         `, opts.signal);
         break;
       }
@@ -159,13 +181,32 @@ export class MacOSInputDriver implements InputDriver {
             const kd = $.CGEventCreateKeyboardEvent(null, ${code}, true);
             const ku = $.CGEventCreateKeyboardEvent(null, ${code}, false);
             $.CGEventPost($.kCGHIDEventTap, kd);
-            delay(0.015);
+            delay(0.01);
             $.CGEventPost($.kCGHIDEventTap, ku);
           `, opts.signal);
         } else {
           const safe = JSON.stringify(action.key ?? '');
           await this.runAppleScript(`tell application "System Events" to keystroke ${safe}`, opts.signal);
         }
+        break;
+      }
+      case 'key_burst': {
+        const codes = (action.keys ?? [])
+          .slice(0, 32)
+          .map((k) => MAC_KEYCODES[k.trim().toLowerCase()])
+          .filter((c): c is number => c !== undefined);
+        if (codes.length === 0) break;
+        const delaySec = Math.max(0.01, Math.min(0.3, (action.intervalMs ?? 28) / 1000));
+        await this.runJxa(`
+          ObjC.import('ApplicationServices');
+          const codes = [${codes.join(',')}];
+          for (const code of codes) {
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateKeyboardEvent(null, code, true));
+            delay(0.006);
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateKeyboardEvent(null, code, false));
+            delay(${delaySec});
+          }
+        `, opts.signal);
         break;
       }
       case 'hotkey': {
@@ -190,7 +231,7 @@ export class MacOSInputDriver implements InputDriver {
               $.CGEventSetFlags(ku, ${mask});
             }
             $.CGEventPost($.kCGHIDEventTap, kd);
-            delay(0.02);
+            delay(0.012);
             $.CGEventPost($.kCGHIDEventTap, ku);
           `, opts.signal);
         } else if (mainKey) {

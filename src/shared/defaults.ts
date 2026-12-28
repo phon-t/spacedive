@@ -18,30 +18,30 @@ export interface ActionSpeedProfile {
 export const ACTION_SPEED_PROFILES: Record<ActionSpeed, ActionSpeedProfile> = {
   deliberate: {
     label: 'Deliberate',
-    description: 'Slow, easy-to-follow cursor glide and typing pauses.',
-    cursorGlideMs: 360,
-    preClickPauseMs: 220,
-    postActionDelayMs: 420,
-    typeCharDelayMs: 28,
-    dragDurationMs: 520,
+    description: 'Smooth, easy-to-follow cursor glide and gentle typing cadence.',
+    cursorGlideMs: 260,
+    preClickPauseMs: 90,
+    postActionDelayMs: 180,
+    typeCharDelayMs: 18,
+    dragDurationMs: 380,
   },
   balanced: {
     label: 'Balanced',
-    description: 'Smooth, snappy real-time pace for everyday desktop workflows.',
-    cursorGlideMs: 80,
-    preClickPauseMs: 25,
-    postActionDelayMs: 30,
-    typeCharDelayMs: 4,
-    dragDurationMs: 180,
+    description: 'Snappy real-time Skydive pace with GPU cursor glide.',
+    cursorGlideMs: 95,
+    preClickPauseMs: 0,
+    postActionDelayMs: 16,
+    typeCharDelayMs: 2,
+    dragDurationMs: 120,
   },
   fast: {
     label: 'Fast',
-    description: 'Minimal pacing for maximum throughput.',
+    description: 'Zero artificial pacing — maximum throughput (300+ actions/min).',
     cursorGlideMs: 0,
     preClickPauseMs: 0,
-    postActionDelayMs: 15,
+    postActionDelayMs: 4,
     typeCharDelayMs: 0,
-    dragDurationMs: 80,
+    dragDurationMs: 55,
   },
 };
 
@@ -272,8 +272,8 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
     noteBackground: '#fcfcfb',
     noteTextColor: '#18181b',
     accentColor: '#f4f4f5',
-    strokeWidth: 1.5,
-    fontSize: 12.5,
+    strokeWidth: 2.5,
+    fontSize: 13.5,
     fontFamily: 'sans',
     fontWeight: 'medium',
   },
@@ -303,8 +303,8 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   privacy: {
     ephemeralMediaOnly: true,
     saveTranscriptHistory: false,
-    // Visible in screen shares (Discord/Zoom/Meet) by default; SpaceDive still hides itself
-    // internally when capturing screenshots for the AI model.
+    // Visible in screen shares (Discord/Zoom/Meet) by default; SpaceDive uses non-blinking
+    // static compositor exclusion when enabled instead of strobing opacity/DWM per frame.
     excludeOverlayFromCapture: false,
     blockedWindowPatterns: ['1Password', 'Bitwarden', 'KeePass', 'Keychain Access'],
   },

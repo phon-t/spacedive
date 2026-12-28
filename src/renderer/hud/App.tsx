@@ -32,6 +32,7 @@ import { isElectronEnv, onPreviewAction, spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
 import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
 import { MarkdownText } from '../components/MarkdownText';
+import { OpticalOrb } from '../components/OpticalOrb';
 import { OverlayLayer } from '../overlay/OverlayLayer';
 import { StudioSandbox, type StudioState } from './StudioSandbox';
 
@@ -41,6 +42,85 @@ function formatElapsed(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export interface HudStepPillProps {
+  snap: SessionSnapshot;
+  escNotice?: boolean;
+  isBusy?: boolean;
+  onStop: () => void;
+  onExtendSteps: () => void;
+  onResume: () => void;
+  onRetryTurn: () => void;
+  onRetryVoice: () => void;
+  onOpenSettings: () => void;
+}
+
+/**
+ * Live status & action whisper pill below the floating command capsule.
+ * Exported so UI tests can verify Resume (after Safety Deny / Takeover)
+ * and single-Retry (after no-mic voice failure) rendering deterministically.
+ */
+export function HudStepPill({
+  snap,
+  escNotice = false,
+  isBusy = false,
+  onStop,
+  onExtendSteps,
+  onResume,
+  onRetryTurn,
+  onRetryVoice,
+  onOpenSettings,
+}: HudStepPillProps) {
+  return (
+    <div className={`sd-step-pill state-${snap.state}`} role="status" aria-live="polite">
+      <span className={`sd-step-dot state-${snap.state}`} aria-hidden="true" />
+      <span className="sd-step-text">
+        {escNotice
+          ? 'Stopped (Esc × 2)'
+          : snap.queuedPrompt
+            ? `Queued: ${snap.queuedPrompt}`
+            : snap.statusLine}
+      </span>
+      {snap.lastLatencyMs !== undefined && snap.lastLatencyMs > 0 && !snap.lastError && (
+        <span className="mono sd-step-ms">{snap.lastLatencyMs}ms</span>
+      )}
+      {isBusy && (
+        <button
+          type="button"
+          className="sd-step-stop"
+          onClick={onStop}
+          title="Stop (Esc × 2)"
+          aria-label="Stop running step"
+        >
+          <Square size={7.5} fill="currentColor" />
+        </button>
+      )}
+      {snap.taskCapReached && (
+        <button type="button" onClick={onExtendSteps}>
+          Continue (+25)
+        </button>
+      )}
+      {!snap.taskCapReached && snap.state === 'paused' && snap.canResume && (
+        <button type="button" onClick={onResume}>
+          Resume
+        </button>
+      )}
+      {snap.voiceError ? (
+        <button type="button" onClick={onRetryVoice}>
+          Retry
+        </button>
+      ) : snap.canRetry ? (
+        <button type="button" onClick={onRetryTurn}>
+          Retry
+        </button>
+      ) : snap.lastError ? (
+        <button type="button" onClick={onOpenSettings}>
+          Settings
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 export function HudApp() {
@@ -86,6 +166,7 @@ export function HudApp() {
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragMovedRef = useRef(false);
+  const voiceErrorLockRef = useRef(false);
   const lastEscRef = useRef(0);
   const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const snapRef = useRef<SessionSnapshot | null>(null);
@@ -103,10 +184,10 @@ export function HudApp() {
     resizeDebounceRef.current = setTimeout(() => {
       if (!shellRef.current) return;
       const nextH = Math.ceil(shellRef.current.getBoundingClientRect().height + 20);
-      if (Math.abs(nextH - lastSentHeightRef.current) <= 3) return;
+      if (Math.abs(nextH - lastSentHeightRef.current) <= 7) return;
       lastSentHeightRef.current = nextH;
       void spaceDive.setHudHeight(nextH);
-    }, 55);
+    }, 80);
   }, []);
 
   useEffect(() => {
@@ -281,6 +362,8 @@ export function HudApp() {
     const shouldRecord =
       snap.inputMode === 'voice' &&
       !snap.muted &&
+      !snap.voiceError &&
+      !voiceErrorLockRef.current &&
       snap.state !== 'idle' &&
       snap.state !== 'error' &&
       isElectronEnv;
@@ -293,6 +376,10 @@ export function HudApp() {
 
     if (!audioRef.current) audioRef.current = new AudioEngine();
     const handleMicError = (err: unknown) => {
+      // Lock out automatic retry loops until the user explicitly clicks Retry or the mic button.
+      if (voiceErrorLockRef.current) return;
+      voiceErrorLockRef.current = true;
+      audioRef.current?.stopMic();
       setMicLevel(0);
       setVadSpeaking(false);
       const msg =
@@ -304,6 +391,9 @@ export function HudApp() {
               : err.message
           : String(err);
       void spaceDive.reportVoiceError(msg);
+      // Restore text prompt focus cleanly so user can type immediately.
+      setHovered(true);
+      setTimeout(() => inputRef.current?.focus(), 40);
     };
 
     if (snap.isRealtime) {
@@ -330,7 +420,7 @@ export function HudApp() {
         })
         .catch(handleMicError);
     }
-  }, [snap?.inputMode, snap?.muted, snap?.state, snap?.isRealtime, snap?.activeProviderName]);
+  }, [snap?.inputMode, snap?.muted, snap?.voiceError, snap?.state, snap?.isRealtime, snap?.activeProviderName]);
 
   const slashSuggestions = filterSlashCommands(input);
 
@@ -419,7 +509,9 @@ export function HudApp() {
 
   const handleVoiceToggle = async () => {
     if (!snap) return;
-    if (snap.state === 'idle' || snap.state === 'error') {
+    // User explicitly requested voice or clicked Retry — release any previous mic error lock.
+    voiceErrorLockRef.current = false;
+    if (snap.state === 'idle' || snap.state === 'error' || snap.voiceError) {
       await spaceDive.setInputMode('voice');
       await spaceDive.startSession();
       return;
@@ -472,14 +564,17 @@ export function HudApp() {
     Boolean(snap.pendingConfirmation) ||
     Boolean(snap.taskCapReached) ||
     Boolean(snap.canResume) ||
+    Boolean(snap.voiceError) ||
     Boolean(snap.queuedPrompt) ||
     isListening;
 
   const showStepBelow =
-    !expanded &&
     !snap.pendingConfirmation &&
     slashSuggestions.length === 0 &&
-    (isBusy || isListening || (snap.statusLine !== 'Ready' && Boolean(snap.statusLine)));
+    (Boolean(snap.canResume) ||
+      Boolean(snap.voiceError) ||
+      Boolean(snap.taskCapReached) ||
+      (!expanded && (isBusy || isListening || (snap.statusLine !== 'Ready' && Boolean(snap.statusLine)))));
 
   const startHudDrag = (e: React.PointerEvent, allowOnInteractive = false) => {
     if (e.button !== 0) return;
@@ -554,6 +649,8 @@ export function HudApp() {
     );
   }
 
+  const useMascotEmblem = hudAppearance.emblem === 'mascot';
+
   const shellContent = (
     <div
       ref={shellRef}
@@ -566,10 +663,10 @@ export function HudApp() {
       onMouseLeave={handleShellLeave}
     >
       {!barOpen ? (
-        /* Skydive-style resting Flame Skull mascot — drag anywhere, hover to expand chatbar */
+        /* Refined Skydive-inspired resting Spatial Optical Orb (or optional Flame Mascot) */
         <button
           type="button"
-          className={`sd-logo-dock sd-mascot-dock state-${snap.state} ${mascot.flameOff ? 'core-only' : ''}`}
+          className={`sd-logo-dock ${useMascotEmblem ? `sd-mascot-dock ${mascot.flameOff ? 'core-only' : ''}` : 'sd-orb-dock'} state-${snap.state}`}
           onPointerDown={(e) => startHudDrag(e, true)}
           onClick={() => {
             if (dragMovedRef.current) {
@@ -581,24 +678,32 @@ export function HudApp() {
           }}
           onFocus={() => setHovered(true)}
           title={`SpaceDive — ${snap.statusLine} (drag to move · hover to type · Ctrl/Cmd+Shift+H to hide)`}
-          aria-label="SpaceDive mascot — drag to move, hover or click to expand chatbar"
+          aria-label="SpaceDive — drag to move, hover or click to open command bar"
         >
-          <span className="sd-mascot-badge-inner" aria-hidden="true">
-            <FlameSkullCanvas config={mascot} variant="badge" activeState={snap.state} />
-          </span>
+          {useMascotEmblem ? (
+            <span className="sd-mascot-badge-inner" aria-hidden="true">
+              <FlameSkullCanvas config={mascot} variant="badge" activeState={snap.state} />
+            </span>
+          ) : (
+            <OpticalOrb state={snap.state} size={28} micLevel={micLevel} />
+          )}
           {isBusy && <span className="sd-logo-live-dot" aria-hidden="true" />}
         </button>
       ) : (
-        /* Ultra-slim minimalist floating command bar — drag from mascot or bar surface */
+        /* Precision floating command capsule — drag from orb or bar surface */
         <div className="sd-hud-bar" onPointerDown={(e) => startHudDrag(e, false)}>
           <div
-            className={`sd-mascot-handle state-${snap.state}`}
+            className={`sd-orb-handle ${useMascotEmblem ? 'sd-mascot-handle' : ''} state-${snap.state}`}
             onPointerDown={(e) => startHudDrag(e, true)}
             title={`SpaceDive — ${snap.statusLine} (drag to move anywhere)`}
             role="status"
             aria-label={`SpaceDive status: ${snap.statusLine}`}
           >
-            <FlameSkullCanvas config={mascot} variant="avatar" activeState={snap.state} />
+            {useMascotEmblem ? (
+              <FlameSkullCanvas config={mascot} variant="avatar" activeState={snap.state} />
+            ) : (
+              <OpticalOrb state={snap.state} size={26} micLevel={micLevel} />
+            )}
           </div>
 
           {snap.inputMode === 'voice' && !snap.muted ? (
@@ -815,49 +920,19 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Skydive-style live step indicator directly below SpaceDive logo when working */}
+      {/* Skydive-style live step whisper directly below the floating pill */}
       {showStepBelow && (
-        <div className={`sd-step-pill state-${snap.state}`} role="status" aria-live="polite">
-          <span className={`sd-step-dot state-${snap.state}`} aria-hidden="true" />
-          <span className="sd-step-text">
-            {escNotice
-              ? 'Stopped (Esc × 2)'
-              : snap.queuedPrompt
-                ? `Queued: ${snap.queuedPrompt}`
-                : snap.statusLine}
-          </span>
-          {isBusy && (
-            <button
-              type="button"
-              className="sd-step-stop"
-              onClick={() => void handleStop()}
-              title="Stop (Esc × 2)"
-              aria-label="Stop running step"
-            >
-              <Square size={7.5} fill="currentColor" />
-            </button>
-          )}
-          {snap.taskCapReached && (
-            <button type="button" onClick={() => void spaceDive.extendTaskSteps(25)}>
-              Continue (+25)
-            </button>
-          )}
-          {!snap.taskCapReached && snap.state === 'paused' && snap.canResume && (
-            <button type="button" onClick={() => void spaceDive.resumeSession()}>
-              Resume
-            </button>
-          )}
-          {snap.canRetry && (
-            <button type="button" onClick={() => void spaceDive.retryLastTurn()}>
-              Retry
-            </button>
-          )}
-          {snap.lastError && !snap.canRetry && (
-            <button type="button" onClick={() => void spaceDive.openSettings()}>
-              Settings
-            </button>
-          )}
-        </div>
+        <HudStepPill
+          snap={snap}
+          escNotice={escNotice}
+          isBusy={isBusy}
+          onStop={() => void handleStop()}
+          onExtendSteps={() => void spaceDive.extendTaskSteps(25)}
+          onResume={() => void spaceDive.resumeSession()}
+          onRetryTurn={() => void spaceDive.retryLastTurn()}
+          onRetryVoice={() => void handleVoiceToggle()}
+          onOpenSettings={() => void spaceDive.openSettings()}
+        />
       )}
 
       {/* One-click update banner when a newer SpaceDive release is available */}
@@ -899,9 +974,45 @@ export function HudApp() {
                 className={snap.mode === 'teach' ? 'active' : ''}
                 aria-pressed={snap.mode === 'teach'}
                 onClick={() => void spaceDive.setMode('teach')}
-                title="Teach mode (draw & explain only)"
+                title="Guide mode (draw & explain only)"
               >
-                Teach
+                Guide
+              </button>
+            </div>
+
+            <div
+              className="sd-mode-seg"
+              role="group"
+              aria-label="Pointer mode"
+              title="Parked keeps your real mouse untouched while SpaceDive uses its own cursor"
+            >
+              <button
+                type="button"
+                className={(snap.cursorStyle?.pointerMode ?? 'parked') === 'parked' ? 'active' : ''}
+                onClick={() =>
+                  void spaceDive.updateSettings({
+                    cursorStyle: {
+                      ...(snap.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!),
+                      pointerMode: 'parked',
+                    },
+                  })
+                }
+              >
+                Parked
+              </button>
+              <button
+                type="button"
+                className={snap.cursorStyle?.pointerMode === 'system' ? 'active' : ''}
+                onClick={() =>
+                  void spaceDive.updateSettings({
+                    cursorStyle: {
+                      ...(snap.cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!),
+                      pointerMode: 'system',
+                    },
+                  })
+                }
+              >
+                System
               </button>
             </div>
 
@@ -1206,7 +1317,15 @@ export function HudApp() {
             onClick={() => void runMacro('Teach me how to add a layer mask', 'teach')}
           >
             <Eye size={13} />
-            <span>Spotlight Mask</span>
+            <span>Guide Mask</span>
+          </button>
+          <button
+            type="button"
+            id="dock-canvas-btn"
+            onClick={() => void runMacro('Draw live scoreboard and rock paper scissors canvas', 'teach')}
+          >
+            <Palette size={12} strokeWidth={1.75} />
+            <span>Glass &amp; Ink</span>
           </button>
           <button
             type="button"
@@ -1222,15 +1341,7 @@ export function HudApp() {
             onClick={() => void runMacro('Delete permanently selected timeline clip', 'act')}
           >
             <span className="sd-dock-dot amber" aria-hidden="true" />
-            <span>Test Review</span>
-          </button>
-          <button
-            type="button"
-            id="dock-amber-btn"
-            onClick={() => void spaceDive.sendUserText('/note amber', 'text')}
-          >
-            <Palette size={12} strokeWidth={1.75} />
-            <span>Amber Notes</span>
+            <span>Anchored Review</span>
           </button>
           <button
             type="button"
@@ -1246,7 +1357,7 @@ export function HudApp() {
             onClick={() => void spaceDive.openSettings()}
           >
             <Settings size={13} />
-            <span>APIs</span>
+            <span>Settings</span>
           </button>
         </div>
       </div>
@@ -1255,6 +1366,8 @@ export function HudApp() {
         annotations={snap.annotations}
         cursor={snap.cursor}
         cursorStyle={snap.cursorStyle}
+        pendingConfirmation={snap.pendingConfirmation}
+        onResolveConfirmation={(id, decision) => void spaceDive.resolveConfirmation(id, decision)}
         onDismiss={(id) => void spaceDive.dismissAnnotation(id)}
       />
     </div>

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { ComputerAction, DisplayInfo } from '../../shared/types';
-import { checkAborted, normToPhysicalPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
+import { checkAborted, computeContinuousDragSteps, normToPhysicalPx, sleepAbortable, type ExecuteOptions, type InputDriver } from './types';
 
 function escapeSendKeys(text: string): string {
   return text.replace(/[+^%~(){}[\]]/g, '{$&}').replace(/\r?\n/g, '{ENTER}').replace(/\t/g, '{TAB}');
@@ -25,11 +25,83 @@ const PS_BOOTSTRAP = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 public class SDInput {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+  public static void ClickAt(int x, int y, uint downFlag, uint upFlag, int repeat, bool parkUser) {
+    POINT orig;
+    bool hasOrig = parkUser && GetCursorPos(out orig);
+    SetCursorPos(x, y);
+    Thread.Sleep(6);
+    try {
+      for (int i = 0; i < repeat; i++) {
+        mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(8);
+        mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+        if (i < repeat - 1) Thread.Sleep(42);
+      }
+    } finally {
+      if (hasOrig) {
+        Thread.Sleep(4);
+        SetCursorPos(orig.X, orig.Y);
+      }
+    }
+  }
+
+  public static void ScrollAt(int x, int y, int dx, int dy, bool parkUser) {
+    POINT orig;
+    bool hasOrig = parkUser && GetCursorPos(out orig);
+    SetCursorPos(x, y);
+    Thread.Sleep(4);
+    try {
+      if (dy != 0) mouse_event(0x0800, 0, 0, dy, UIntPtr.Zero);
+      if (dx != 0) mouse_event(0x1000, 0, 0, dx, UIntPtr.Zero);
+    } finally {
+      if (hasOrig) {
+        Thread.Sleep(4);
+        SetCursorPos(orig.X, orig.Y);
+      }
+    }
+  }
+
+  public static void DragLine(int x1, int y1, int x2, int y2, int steps, int totalMs, bool parkUser) {
+    POINT orig;
+    bool hasOrig = parkUser && GetCursorPos(out orig);
+    int safeSteps = Math.Max(24, Math.Min(240, steps));
+    int safeTotalMs = Math.Max(60, Math.Min(1800, totalMs));
+    SetCursorPos(x1, y1);
+    Thread.Sleep(12);
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(10);
+    try {
+      var sw = System.Diagnostics.Stopwatch.StartNew();
+      for (int i = 1; i <= safeSteps; i++) {
+        int cx = x1 + (int)Math.Round((double)(x2 - x1) * i / safeSteps);
+        int cy = y1 + (int)Math.Round((double)(y2 - y1) * i / safeSteps);
+        SetCursorPos(cx, cy);
+        double targetMs = (double)safeTotalMs * i / safeSteps;
+        while (sw.Elapsed.TotalMilliseconds < targetMs) {
+          double rem = targetMs - sw.Elapsed.TotalMilliseconds;
+          if (rem >= 16) Thread.Sleep(1);
+          else Thread.SpinWait(120);
+        }
+      }
+      Thread.Sleep(12);
+    } finally {
+      mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+      if (hasOrig) {
+        Thread.Sleep(6);
+        SetCursorPos(orig.X, orig.Y);
+      }
+    }
+  }
 }
 "@ -ErrorAction SilentlyContinue
 [SDInput]::SetProcessDPIAware() | Out-Null
@@ -41,7 +113,8 @@ Add-Type -AssemblyName System.Windows.Forms
 /**
  * Windows input driver using a lazy PERSISTENT PowerShell worker + user32.dll (DPI-aware).
  * Compiles SDInput & loads System.Windows.Forms ONCE per session instead of spawning a new
- * PowerShell + csc.exe compiler on every single click/key/move (~500-1800ms -> ~15-30ms).
+ * PowerShell + csc.exe compiler on every single click/key/move (~500-1800ms -> ~8-18ms).
+ * Supports atomic Parked Pointer mode so SpaceDive clicks never hijack the user's real cursor.
  */
 export class WindowsInputDriver implements InputDriver {
   readonly name = 'windows-user32-persistent';
@@ -185,6 +258,7 @@ export class WindowsInputDriver implements InputDriver {
 
   async execute(action: ComputerAction, display: DisplayInfo, opts: ExecuteOptions): Promise<void> {
     checkAborted(opts.signal);
+    const park = opts.pointerMode !== 'system' ? '$true' : '$false';
 
     switch (action.type) {
       case 'move_mouse': {
@@ -200,48 +274,31 @@ export class WindowsInputDriver implements InputDriver {
         const down = action.type === 'right_click' ? '0x0008' : action.type === 'middle_click' ? '0x0020' : '0x0002';
         const up = action.type === 'right_click' ? '0x0010' : action.type === 'middle_click' ? '0x0040' : '0x0004';
         const repeat = action.type === 'double_click' ? 2 : 1;
-        await this.runPs(`
-          [SDInput]::SetCursorPos(${x}, ${y}) | Out-Null
-          Start-Sleep -Milliseconds 18
-          for ($i = 0; $i -lt ${repeat}; $i++) {
-            [SDInput]::mouse_event(${down}, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 20
-            [SDInput]::mouse_event(${up}, 0, 0, 0, [UIntPtr]::Zero)
-            if ($i -lt ${repeat - 1}) { Start-Sleep -Milliseconds 55 }
-          }
-        `, opts.signal);
+        await this.runPs(
+          `[SDInput]::ClickAt(${x}, ${y}, ${down}, ${up}, ${repeat}, ${park})`,
+          opts.signal,
+        );
         break;
       }
       case 'drag': {
         const start = normToPhysicalPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const end = normToPhysicalPx(action.endX ?? 0.5, action.endY ?? 0.5, display);
-        const steps = 10;
-        const stepMs = Math.max(8, Math.round(opts.dragDurationMs / steps));
-        await this.runPs(`
-          [SDInput]::SetCursorPos(${start.x}, ${start.y}) | Out-Null
-          [SDInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-          try {
-            for ($i = 1; $i -le ${steps}; $i++) {
-              $cx = [int](${start.x} + (${end.x} - ${start.x}) * $i / ${steps})
-              $cy = [int](${start.y} + (${end.y} - ${start.y}) * $i / ${steps})
-              [SDInput]::SetCursorPos($cx, $cy) | Out-Null
-              Start-Sleep -Milliseconds ${stepMs}
-            }
-          } finally {
-            [SDInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-          }
-        `, opts.signal);
+        const steps = computeContinuousDragSteps(start, end, 180);
+        const totalMs = Math.max(120, Math.min(900, Math.round(opts.dragDurationMs || 260)));
+        await this.runPs(
+          `[SDInput]::DragLine(${start.x}, ${start.y}, ${end.x}, ${end.y}, ${steps}, ${totalMs}, ${park})`,
+          opts.signal,
+        );
         break;
       }
       case 'scroll': {
         const { x, y } = normToPhysicalPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const dy = Number.isFinite(action.dy) ? Math.round(-(action.dy ?? 0) * 120) : 0;
         const dx = Number.isFinite(action.dx) ? Math.round((action.dx ?? 0) * 120) : 0;
-        await this.runPs(`
-          [SDInput]::SetCursorPos(${x}, ${y}) | Out-Null
-          if (${dy} -ne 0) { [SDInput]::mouse_event(0x0800, 0, 0, ${dy}, [UIntPtr]::Zero) }
-          if (${dx} -ne 0) { [SDInput]::mouse_event(0x1000, 0, 0, ${dx}, [UIntPtr]::Zero) }
-        `, opts.signal);
+        await this.runPs(
+          `[SDInput]::ScrollAt(${x}, ${y}, ${dx}, ${dy}, ${park})`,
+          opts.signal,
+        );
         break;
       }
       case 'type_text': {
@@ -262,9 +319,9 @@ export class WindowsInputDriver implements InputDriver {
             $newText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))
             try {
               [System.Windows.Forms.Clipboard]::SetText($newText)
-              Start-Sleep -Milliseconds 12
+              Start-Sleep -Milliseconds 10
               [System.Windows.Forms.SendKeys]::SendWait('^v')
-              Start-Sleep -Milliseconds 45
+              Start-Sleep -Milliseconds 35
             } catch {
               [System.Windows.Forms.SendKeys]::SendWait('${escapeSendKeys(text).replace(/'/g, "''")}')
             } finally {
@@ -284,13 +341,24 @@ export class WindowsInputDriver implements InputDriver {
         if (lower === 'win' || lower === 'super' || lower === 'meta' || lower === 'cmd') {
           await this.runPs(`
             [SDInput]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 20
+            Start-Sleep -Milliseconds 15
             [SDInput]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
           `, opts.signal);
         } else {
           const mapped = mapKeyToSendKeys(lower).replace(/'/g, "''");
           await this.runPs(`[System.Windows.Forms.SendKeys]::SendWait('${mapped}')`, opts.signal);
         }
+        break;
+      }
+      case 'key_burst': {
+        const keys = (action.keys ?? []).slice(0, 32);
+        if (keys.length === 0) break;
+        const delayMs = Math.max(10, Math.min(300, Math.round(action.intervalMs ?? 28)));
+        const lines = keys.map((k) => {
+          const mapped = mapKeyToSendKeys(k).replace(/'/g, "''");
+          return `[System.Windows.Forms.SendKeys]::SendWait('${mapped}'); Start-Sleep -Milliseconds ${delayMs}`;
+        });
+        await this.runPs(lines.join('\n'), opts.signal);
         break;
       }
       case 'hotkey': {
@@ -310,7 +378,7 @@ export class WindowsInputDriver implements InputDriver {
           await this.runPs(`
             [SDInput]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
             try {
-              Start-Sleep -Milliseconds 15
+              Start-Sleep -Milliseconds 12
               if ('${combo}') { [System.Windows.Forms.SendKeys]::SendWait('${combo}') }
             } finally {
               [SDInput]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)

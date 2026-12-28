@@ -19,11 +19,13 @@ import type {
   DisplayInfo,
   HudAppearance,
   HudCornerStyle,
+  HudEmblem,
   HudWidthPreset,
   MascotConfig,
   MemoryItem,
   ModelSpeed,
   PermissionStatus,
+  PointerMode,
   ProviderKind,
   ProviderProfile,
   ReplyMode,
@@ -55,6 +57,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
 import { MascotCustomizer } from '../components/MascotCustomizer';
+import { OpticalOrb } from '../components/OpticalOrb';
 import { spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
 import { CursorPreviewPad } from '../overlay/VirtualCursor';
@@ -347,7 +350,11 @@ export function SettingsApp() {
       <aside className="st-sidebar">
         <div className="st-brand">
           <div className="st-brand-mascot" aria-hidden="true">
-            <FlameSkullCanvas config={mascot} variant="avatar" />
+            {hudAppearance.emblem === 'mascot' ? (
+              <FlameSkullCanvas config={mascot} variant="avatar" />
+            ) : (
+              <OpticalOrb state="idle" size={24} />
+            )}
           </div>
           <div className="st-brand-title">SpaceDive</div>
         </div>
@@ -376,7 +383,7 @@ export function SettingsApp() {
             <span>Setup wizard</span>
           </button>
           <div className="st-sidebar-foot">
-            <span className="st-license-badge">MIT · v0.1</span>
+            <span className="st-license-badge">MIT · v0.3</span>
             {saveError ? (
               <span className="st-toast error" role="alert">Save failed</span>
             ) : (
@@ -804,6 +811,28 @@ export function SettingsApp() {
 
               <div className="st-cursor-controls">
                 <div className="st-field">
+                  <span>Pointer Independence</span>
+                  <div className="st-option-cards cols-2">
+                    {(
+                      [
+                        ['parked', 'Independent (Parked)', 'Virtual agent cursor glides on screen; OS clicks happen atomically and restore your physical mouse immediately.'],
+                        ['system', 'System Cursor', 'Moves your physical OS pointer directly and pauses if you nudge the mouse.'],
+                      ] as Array<[PointerMode, string, string]>
+                    ).map(([val, title, desc]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={`st-option-card ${(cursorStyle.pointerMode ?? 'parked') === val ? 'active' : ''}`}
+                        onClick={() => patchCursor({ pointerMode: val })}
+                      >
+                        <strong>{title}</strong>
+                        <span>{desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="st-field">
                   <span>Shape</span>
                   <div className="st-seg-group cols-5">
                     {CURSOR_SHAPES.map((s) => (
@@ -944,6 +973,25 @@ export function SettingsApp() {
             <div className="st-group">
               <h2>Floating Bar</h2>
               <div className="st-form-grid">
+                <div className="st-field full">
+                  <span>Floating Emblem</span>
+                  <div className="st-seg-group cols-2" style={{ maxWidth: 360 }}>
+                    {([
+                      ['orb', 'Optical Orb (Minimal)'],
+                      ['mascot', 'Flame Mascot (Custom)'],
+                    ] as Array<[HudEmblem, string]>).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={(hudAppearance.emblem ?? 'orb') === val ? 'active' : ''}
+                        onClick={() => patchHud({ emblem: val })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="st-field">
                   <span>Bar Width</span>
                   <div className="st-seg-group cols-3">
@@ -1001,7 +1049,7 @@ export function SettingsApp() {
                     checked={hudAppearance.autoCollapse !== false}
                     onChange={(e) => patchHud({ autoCollapse: e.target.checked })}
                   />
-                  <span>Auto-collapse to Flame Skull mascot (hover mascot to expand chatbar; drag anytime to move)</span>
+                  <span>Auto-collapse to floating emblem (hover to expand command pill; drag anytime to reposition)</span>
                 </label>
 
                 <div className="st-field full" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -1016,7 +1064,7 @@ export function SettingsApp() {
                     <RotateCcw size={12} strokeWidth={1.75} /> Reset bar position
                   </button>
                   <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                    Drag the floating mascot or empty chatbar space to move it anywhere on screen.
+                    Drag the floating emblem or empty command bar space to move it anywhere on screen.
                   </span>
                 </div>
               </div>

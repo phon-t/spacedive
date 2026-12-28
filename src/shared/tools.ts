@@ -144,6 +144,28 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'press_keys_burst',
+    description:
+      'Rapidly press a sequence of keys in one atomic native burst (up to 32 keys, 15-80ms apart) — ideal for fast games (e.g. 2048 arrow bursts), rapid navigation, or nudging sliders/timelines at 300+ actions/min.',
+    category: 'computer',
+    parameters: {
+      type: 'object',
+      properties: {
+        keys: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Ordered sequence of keys to tap rapidly, e.g. ["Up","Left","Down","Left"].',
+        },
+        intervalMs: {
+          type: 'number',
+          description: 'Delay between keys in ms (10..300, default 28).',
+        },
+        label: { type: 'string' },
+      },
+      required: ['keys'],
+    },
+  },
+  {
     name: 'hotkey',
     description: 'Press a keyboard shortcut chord, e.g. ["ctrl","c"] or ["cmd","k"].',
     category: 'computer',
@@ -170,6 +192,35 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         durationMs: { type: 'number', description: 'Milliseconds to wait (max 5000).' },
       },
       required: ['durationMs'],
+    },
+  },
+  {
+    name: 'watch_screen',
+    description:
+      'Continuously watch the live screen (e.g. webcam/Photo Booth, loading spinner, render bar, or live game) and return immediately as soon as meaningful visual motion/change happens, or when timeoutSec elapses.',
+    category: 'session',
+    parameters: {
+      type: 'object',
+      properties: {
+        timeoutSec: { type: 'number', description: 'Maximum seconds to watch (0.5..12, default 4).' },
+        reason: { type: 'string', description: 'What visual event you are watching for.' },
+      },
+    },
+  },
+  {
+    name: 'confirm_action',
+    description:
+      'Pause and anchor a Skydive-style review confirmation pill directly at (x, y) on screen (e.g. over Gmail Send or Delete) so the user can approve by click, Enter, or saying "yes / go ahead / send it" before you execute.',
+    category: 'session',
+    parameters: {
+      type: 'object',
+      properties: {
+        summary: { type: 'string', description: 'Short confirmation prompt (e.g. "Send email to Andrew?").' },
+        reason: { type: 'string', description: 'Why review is requested.' },
+        x: { type: 'number', description: 'Optional 0..1000 horizontal anchor over the target button.' },
+        y: { type: 'number', description: 'Optional 0..1000 vertical anchor over the target button.' },
+      },
+      required: ['summary'],
     },
   },
   {
@@ -248,6 +299,7 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
         x: { type: 'number' },
         y: { type: 'number' },
         label: { type: 'string' },
@@ -258,17 +310,22 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
   },
   {
     name: 'draw_circle',
-    description: 'Draw a circle highlight around a UI element on the overlay.',
+    description: 'Draw a pixel-true crisp circle highlight around a UI element on the overlay.',
     category: 'overlay',
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
+        groupId: { type: 'string' },
         x: { type: 'number' },
         y: { type: 'number' },
         radius: { type: 'number', description: 'Radius in 0..500 units.' },
         label: { type: 'string' },
         color: { type: 'string' },
+        fill: { type: 'string' },
+        fillOpacity: { type: 'number' },
         strokeWidth: { type: 'number' },
+        dashed: { type: 'boolean' },
         durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y'],
@@ -281,6 +338,7 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
         x: { type: 'number' },
         y: { type: 'number' },
         radius: { type: 'number', description: 'Aperture radius in 0..500 units.' },
@@ -293,18 +351,23 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
   },
   {
     name: 'draw_rect',
-    description: 'Draw a rectangle highlight box on the overlay.',
+    description: 'Draw a crisp rounded rectangle highlight box on the overlay.',
     category: 'overlay',
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
+        groupId: { type: 'string' },
         x: { type: 'number' },
         y: { type: 'number' },
         endX: { type: 'number' },
         endY: { type: 'number' },
         label: { type: 'string' },
         color: { type: 'string' },
+        fill: { type: 'string' },
+        fillOpacity: { type: 'number' },
         strokeWidth: { type: 'number' },
+        dashed: { type: 'boolean' },
         durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y', 'endX', 'endY'],
@@ -312,18 +375,22 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
   },
   {
     name: 'draw_arrow',
-    description: 'Draw an arrow pointing from (x, y) to (endX, endY) on the overlay.',
+    description: 'Draw a sleek straight or gracefully curved arrow pointing from (x, y) to (endX, endY) on the overlay.',
     category: 'overlay',
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
+        groupId: { type: 'string' },
         x: { type: 'number' },
         y: { type: 'number' },
         endX: { type: 'number' },
         endY: { type: 'number' },
+        curved: { type: 'boolean', description: 'Graceful organic arc (default true).' },
         label: { type: 'string' },
         color: { type: 'string' },
         strokeWidth: { type: 'number' },
+        dashed: { type: 'boolean' },
         durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['x', 'y', 'endX', 'endY'],
@@ -331,11 +398,13 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
   },
   {
     name: 'draw_path',
-    description: 'Draw a freehand stroke on the overlay through normalized 0..1000 points.',
+    description: 'Draw a smooth Bezier-interpolated ink stroke on the overlay through normalized 0..1000 points.',
     category: 'overlay',
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
+        groupId: { type: 'string' },
         points: {
           type: 'array',
           description: 'Array of {x, y} points (0..1000).',
@@ -348,12 +417,106 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
             required: ['x', 'y'],
           },
         },
+        smooth: { type: 'boolean', description: 'Smooth Catmull-Rom curve fitting (default true).' },
+        closed: { type: 'boolean', description: 'Close the shape path.' },
+        fill: { type: 'string' },
+        fillOpacity: { type: 'number' },
         label: { type: 'string' },
         color: { type: 'string' },
         strokeWidth: { type: 'number' },
+        dashed: { type: 'boolean' },
         durationSec: { type: 'number', description: 'Optional auto-erase seconds (0 = keep).' },
       },
       required: ['points'],
+    },
+  },
+  {
+    name: 'show_badge',
+    description:
+      'Display or smoothly update a Skydive-style floating glass label or live scorecard pill directly on screen (e.g. player names above heads like "Luke" with score "0" -> "1", or status tags). Pass a stable id to update in place without flicker.',
+    category: 'overlay',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Stable ID (e.g. "player_luke") so future calls update in place.' },
+        groupId: { type: 'string' },
+        x: { type: 'number', description: 'Horizontal center 0..1000.' },
+        y: { type: 'number', description: 'Vertical center 0..1000.' },
+        title: { type: 'string', description: 'Primary label text (e.g. "Luke").' },
+        value: { type: 'string', description: 'Optional prominent value/score pill (e.g. "0", "2", "WINNER").' },
+        subtitle: { type: 'string', description: 'Optional secondary caption.' },
+        color: { type: 'string', description: 'Accent hex color.' },
+        background: { type: 'string', description: 'Optional custom background color.' },
+        textColor: { type: 'string', description: 'Optional custom text color.' },
+        fontSize: { type: 'number', description: 'Font size in px (11..64).' },
+        durationSec: { type: 'number', description: 'Auto-erase seconds (0 = sticky).' },
+      },
+      required: ['x', 'y', 'title'],
+    },
+  },
+  {
+    name: 'draw_canvas',
+    description:
+      'Atomic Skydive Glass & Ink Canvas command: draw, compose, or update multiple crisp vector shapes, smooth ink paths, SVG paths, curved arrows, built-in icons (rock, paper, scissors, check, cross, star, heart, trophy, camera, spark, crown, warning), badges, and notes in ONE flicker-free frame.',
+    category: 'overlay',
+    parameters: {
+      type: 'object',
+      properties: {
+        groupId: { type: 'string', description: 'Optional group tag for replacing or clearing this drawing atomically.' },
+        replaceGroup: { type: 'boolean', description: 'If true, replaces existing elements sharing groupId.' },
+        clearFirst: { type: 'boolean', description: 'If true, clears previous overlay annotations first.' },
+        durationSec: { type: 'number', description: 'Default auto-erase seconds for elements (0 = keep).' },
+        elements: {
+          type: 'array',
+          description: 'List of vector elements to render atomically.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              kind: {
+                type: 'string',
+                enum: ['circle', 'ellipse', 'rect', 'line', 'arrow', 'path', 'svg_path', 'badge', 'note', 'icon'],
+              },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              endX: { type: 'number' },
+              endY: { type: 'number' },
+              radius: { type: 'number' },
+              rx: { type: 'number' },
+              ry: { type: 'number' },
+              points: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { x: { type: 'number' }, y: { type: 'number' } },
+                },
+              },
+              svgPath: { type: 'string', description: 'Normalized 0..1000 SVG path d string (for kind="svg_path").' },
+              iconName: { type: 'string', description: 'Built-in crisp vector icon name (rock, paper, scissors, check, cross, star, heart, trophy, camera, spark, crown, warning).' },
+              title: { type: 'string' },
+              value: { type: 'string' },
+              subtitle: { type: 'string' },
+              text: { type: 'string' },
+              label: { type: 'string' },
+              color: { type: 'string' },
+              fill: { type: 'string' },
+              fillOpacity: { type: 'number' },
+              background: { type: 'string' },
+              textColor: { type: 'string' },
+              strokeWidth: { type: 'number' },
+              fontSize: { type: 'number' },
+              fontFamily: { type: 'string' },
+              fontWeight: { type: 'string' },
+              smooth: { type: 'boolean' },
+              curved: { type: 'boolean' },
+              dashed: { type: 'boolean' },
+              closed: { type: 'boolean' },
+            },
+            required: ['kind'],
+          },
+        },
+      },
+      required: ['elements'],
     },
   },
   {
@@ -363,6 +526,8 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     parameters: {
       type: 'object',
       properties: {
+        id: { type: 'string' },
+        groupId: { type: 'string' },
         x: { type: 'number' },
         y: { type: 'number' },
         text: { type: 'string' },
@@ -371,6 +536,7 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
         fontSize: { type: 'number', description: 'Font size in px (10..72).' },
         fontFamily: { type: 'string', description: 'Font style: "sans", "serif", "mono", or "handwriting".' },
         fontWeight: { type: 'string', description: 'Weight: "normal", "medium", "semibold", or "bold".' },
+        align: { type: 'string', enum: ['left', 'center', 'right'] },
         maxWidth: { type: 'number', description: 'Max box width in px (140..840).' },
         padding: { type: 'number', description: 'Inner padding in px (4..40).' },
         opacity: { type: 'number', description: 'Opacity 0.2..1.' },
@@ -381,14 +547,18 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
   },
   {
     name: 'update_annotation',
-    description: 'Edit, expand, shrink, move, recolor, or change the font/size/weight of an existing on-screen note, speech text, or drawing.',
+    description: 'Edit, expand, shrink, move, recolor, update score/value, or change the font/size/weight of an existing on-screen note, badge, speech text, or drawing.',
     category: 'overlay',
     parameters: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Optional exact annotation ID.' },
-        target: { type: 'string', description: 'Which annotation to edit when id is omitted: "latest", "note", "speech", or "all".' },
+        groupId: { type: 'string', description: 'Optional group ID to update all elements in a drawing group.' },
+        target: { type: 'string', description: 'Which annotation to edit when id is omitted: "latest", "note", "badge", "speech", or "all".' },
         text: { type: 'string' },
+        title: { type: 'string' },
+        value: { type: 'string' },
+        subtitle: { type: 'string' },
         label: { type: 'string' },
         scale: { type: 'number', description: 'Multiply current fontSize/maxWidth/radius (e.g. 1.4 to expand, 0.8 to shrink).' },
         fontSize: { type: 'number', description: 'New font size in px (10..72).' },
@@ -427,11 +597,13 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
   },
   {
     name: 'clear_annotations',
-    description: 'Remove all pointers, drawings, and notes from the overlay.',
+    description: 'Remove all pointers, drawings, badges, and notes from the overlay (or a specific groupId).',
     category: 'overlay',
     parameters: {
       type: 'object',
-      properties: {},
+      properties: {
+        groupId: { type: 'string', description: 'Optional groupId to clear selectively.' },
+      },
     },
   },
   {
@@ -550,6 +722,16 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
         type: 'press_key',
         key: typeof a.key === 'string' ? a.key : 'Enter',
       };
+    case 'press_keys_burst':
+      return {
+        type: 'key_burst',
+        keys: Array.isArray(a.keys) ? a.keys.map(String).slice(0, 32) : [],
+        intervalMs:
+          typeof a.intervalMs === 'number' && Number.isFinite(a.intervalMs)
+            ? Math.max(10, Math.min(300, Math.round(a.intervalMs)))
+            : 28,
+        label: typeof a.label === 'string' ? a.label : undefined,
+      };
     case 'hotkey':
       return {
         type: 'hotkey',
@@ -566,61 +748,96 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
   }
 }
 
+export interface OverlayDefaults {
+  accentColor: string;
+  noteBackground: string;
+  noteTextColor: string;
+  strokeWidth: number;
+  fontSize?: number;
+  fontFamily?: string;
+  fontWeight?: string;
+}
+
+function parseFontWeight(
+  raw: unknown,
+  fallback?: string,
+): OverlayAnnotation['fontWeight'] {
+  if (raw === 'normal' || raw === 'medium' || raw === 'semibold' || raw === 'bold') return raw;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (fallback === 'normal' || fallback === 'medium' || fallback === 'semibold' || fallback === 'bold') {
+    return fallback;
+  }
+  return undefined;
+}
+
+export const DEFAULT_ANNOTATION_DURATION_MS = 24_000;
+
 export function parseOverlayAnnotation(
   call: ToolCall,
-  id: string,
-  defaults: {
-    accentColor: string;
-    noteBackground: string;
-    noteTextColor: string;
-    strokeWidth: number;
-    fontSize?: number;
-    fontFamily?: string;
-    fontWeight?: string;
-  },
+  fallbackId: string,
+  defaults: OverlayDefaults,
 ): OverlayAnnotation | null {
   const a = call.args;
   const now = Date.now();
+  const id = typeof a.id === 'string' && a.id.trim() ? a.id.trim() : fallbackId;
+  const groupId = typeof a.groupId === 'string' && a.groupId.trim() ? a.groupId.trim() : undefined;
   const color = typeof a.color === 'string' ? a.color : defaults.accentColor;
   const label = typeof a.label === 'string' ? a.label : undefined;
+  const fill = typeof a.fill === 'string' ? a.fill : undefined;
+  const fillOpacity =
+    typeof a.fillOpacity === 'number' && Number.isFinite(a.fillOpacity)
+      ? Math.max(0, Math.min(1, a.fillOpacity))
+      : undefined;
+  const dashed = typeof a.dashed === 'boolean' ? a.dashed : undefined;
   const strokeWidth =
     typeof a.strokeWidth === 'number' && Number.isFinite(a.strokeWidth)
-      ? Math.max(1, Math.min(12, a.strokeWidth))
+      ? Math.max(1, Math.min(14, a.strokeWidth))
       : defaults.strokeWidth;
-  const durationMs =
+  const explicitPersistent = a.persistent === true || a.durationSec === 0;
+  const explicitDurationMs =
     typeof a.durationSec === 'number' && Number.isFinite(a.durationSec) && a.durationSec > 0
       ? Math.min(120_000, Math.round(a.durationSec * 1000))
       : undefined;
-  const expiresAt = durationMs ? now + durationMs : undefined;
+  const explicitExpiresAt = explicitDurationMs ? now + explicitDurationMs : undefined;
+  // Notes and Teach-mode marks auto-expire after 24s by default so they never linger forever on screen.
+  const defaultExpiresAt = explicitPersistent
+    ? undefined
+    : (explicitExpiresAt ?? now + DEFAULT_ANNOTATION_DURATION_MS);
 
   switch (call.name) {
     case 'show_pointer':
       return {
         id,
+        groupId,
         kind: 'pointer',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
         label,
         color,
         createdAt: now,
-        expiresAt: expiresAt ?? now + 12000,
+        expiresAt: explicitPersistent ? undefined : (explicitExpiresAt ?? now + 18_000),
       };
     case 'draw_circle':
       return {
         id,
+        groupId,
         kind: 'circle',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
         radius: Math.max(0.015, Math.min(0.45, finiteNum(a.radius, 42) / 1000)),
         label,
         color,
+        fill,
+        fillOpacity,
+        dashed,
         strokeWidth,
         createdAt: now,
-        expiresAt,
+        expiresAt: defaultExpiresAt,
       };
     case 'spotlight':
       return {
         id,
+        groupId,
         kind: 'spotlight',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
@@ -629,35 +846,42 @@ export function parseOverlayAnnotation(
         color,
         strokeWidth,
         createdAt: now,
-        expiresAt,
+        expiresAt: defaultExpiresAt,
       };
     case 'draw_rect':
       return {
         id,
+        groupId,
         kind: 'rect',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
-        x2: norm1000ToUnit(a.endX),
-        y2: norm1000ToUnit(a.endY),
+        x2: norm1000ToUnit(a.endX ?? a.x2),
+        y2: norm1000ToUnit(a.endY ?? a.y2),
         label,
         color,
+        fill,
+        fillOpacity,
+        dashed,
         strokeWidth,
         createdAt: now,
-        expiresAt,
+        expiresAt: defaultExpiresAt,
       };
     case 'draw_arrow':
       return {
         id,
+        groupId,
         kind: 'arrow',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
-        x2: norm1000ToUnit(a.endX),
-        y2: norm1000ToUnit(a.endY),
+        x2: norm1000ToUnit(a.endX ?? a.x2),
+        y2: norm1000ToUnit(a.endY ?? a.y2),
+        curved: typeof a.curved === 'boolean' ? a.curved : true,
         label,
         color,
+        dashed,
         strokeWidth,
         createdAt: now,
-        expiresAt,
+        expiresAt: defaultExpiresAt,
       };
     case 'draw_path': {
       const rawPts = Array.isArray(a.points) ? a.points : [];
@@ -667,20 +891,47 @@ export function parseOverlayAnnotation(
       if (points.length < 2) return null;
       return {
         id,
+        groupId,
         kind: 'path',
         x: points[0].x,
         y: points[0].y,
         points,
+        smooth: typeof a.smooth === 'boolean' ? a.smooth : true,
+        closed: typeof a.closed === 'boolean' ? a.closed : false,
+        fill,
+        fillOpacity,
+        dashed,
         label,
         color,
         strokeWidth,
         createdAt: now,
-        expiresAt,
+        expiresAt: defaultExpiresAt,
       };
     }
+    case 'show_badge':
+      return {
+        id,
+        groupId,
+        kind: 'badge',
+        x: norm1000ToUnit(a.x),
+        y: norm1000ToUnit(a.y),
+        text: typeof a.title === 'string' ? a.title : typeof a.text === 'string' ? a.text : '',
+        badgeValue: a.value !== undefined && a.value !== null ? String(a.value) : undefined,
+        badgeSubtitle: typeof a.subtitle === 'string' ? a.subtitle : undefined,
+        color,
+        background: typeof a.background === 'string' ? a.background : undefined,
+        textColor: typeof a.textColor === 'string' ? a.textColor : undefined,
+        fontSize:
+          typeof a.fontSize === 'number' && Number.isFinite(a.fontSize)
+            ? Math.max(11, Math.min(64, a.fontSize))
+            : undefined,
+        createdAt: now,
+        expiresAt: explicitExpiresAt,
+      };
     case 'show_note':
       return {
         id,
+        groupId,
         kind: 'note',
         x: norm1000ToUnit(a.x),
         y: norm1000ToUnit(a.y),
@@ -688,25 +939,13 @@ export function parseOverlayAnnotation(
         background: typeof a.background === 'string' ? a.background : (defaults.noteBackground || '#ffffff'),
         textColor: typeof a.textColor === 'string' ? a.textColor : (defaults.noteTextColor || '#111827'),
         color,
+        align: a.align === 'left' || a.align === 'center' || a.align === 'right' ? a.align : undefined,
         fontSize:
           typeof a.fontSize === 'number' && Number.isFinite(a.fontSize)
             ? Math.max(10, Math.min(72, a.fontSize))
             : defaults.fontSize,
         fontFamily: typeof a.fontFamily === 'string' ? a.fontFamily : defaults.fontFamily,
-        fontWeight:
-          a.fontWeight === 'normal' ||
-          a.fontWeight === 'medium' ||
-          a.fontWeight === 'semibold' ||
-          a.fontWeight === 'bold'
-            ? a.fontWeight
-            : typeof a.fontWeight === 'number' && Number.isFinite(a.fontWeight)
-              ? a.fontWeight
-              : (defaults.fontWeight === 'normal' ||
-                  defaults.fontWeight === 'medium' ||
-                  defaults.fontWeight === 'semibold' ||
-                  defaults.fontWeight === 'bold'
-                  ? defaults.fontWeight
-                  : undefined),
+        fontWeight: parseFontWeight(a.fontWeight, defaults.fontWeight),
         maxWidth:
           typeof a.maxWidth === 'number' && Number.isFinite(a.maxWidth)
             ? Math.max(140, Math.min(840, a.maxWidth))
@@ -720,11 +959,160 @@ export function parseOverlayAnnotation(
             ? Math.max(0.2, Math.min(1, a.opacity))
             : undefined,
         createdAt: now,
-        expiresAt,
+        expiresAt: defaultExpiresAt,
       };
     default:
       return null;
   }
+}
+
+/**
+ * Parses an atomic `draw_canvas` tool call into crisp OverlayAnnotations sharing an optional groupId.
+ */
+export function parseCanvasElements(
+  args: Record<string, unknown>,
+  defaults: OverlayDefaults,
+): { groupId?: string; replaceGroup: boolean; clearFirst: boolean; items: OverlayAnnotation[] } {
+  const groupId = typeof args.groupId === 'string' && args.groupId.trim() ? args.groupId.trim() : undefined;
+  const replaceGroup = Boolean(args.replaceGroup);
+  const clearFirst = Boolean(args.clearFirst);
+  const defaultDurationSec =
+    typeof args.durationSec === 'number' && Number.isFinite(args.durationSec) && args.durationSec > 0
+      ? args.durationSec
+      : undefined;
+  const rawEls = Array.isArray(args.elements) ? args.elements : [];
+  const now = Date.now();
+  const items: OverlayAnnotation[] = [];
+
+  for (let i = 0; i < rawEls.length && items.length < 36; i++) {
+    const raw = rawEls[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const el = raw as Record<string, unknown>;
+    const kind = String(el.kind ?? '').toLowerCase();
+    const id =
+      typeof el.id === 'string' && el.id.trim()
+        ? el.id.trim()
+        : `cv_${now}_${i}_${Math.random().toString(36).slice(2, 5)}`;
+    const color = typeof el.color === 'string' ? el.color : defaults.accentColor;
+    const strokeWidth =
+      typeof el.strokeWidth === 'number' && Number.isFinite(el.strokeWidth)
+        ? Math.max(1, Math.min(14, el.strokeWidth))
+        : defaults.strokeWidth;
+    const durSec =
+      typeof el.durationSec === 'number' && Number.isFinite(el.durationSec)
+        ? el.durationSec
+        : defaultDurationSec;
+    const expiresAt = durSec && durSec > 0 ? now + Math.min(120_000, Math.round(durSec * 1000)) : undefined;
+    const label = typeof el.label === 'string' ? el.label : undefined;
+    const fill = typeof el.fill === 'string' ? el.fill : undefined;
+    const fillOpacity =
+      typeof el.fillOpacity === 'number' && Number.isFinite(el.fillOpacity)
+        ? Math.max(0, Math.min(1, el.fillOpacity))
+        : undefined;
+    const dashed = typeof el.dashed === 'boolean' ? el.dashed : undefined;
+
+    if (kind === 'circle') {
+      items.push({
+        id, groupId, kind: 'circle',
+        x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
+        radius: Math.max(0.01, Math.min(0.45, finiteNum(el.radius, 42) / 1000)),
+        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'ellipse') {
+      items.push({
+        id, groupId, kind: 'ellipse',
+        x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
+        rx: Math.max(0.01, Math.min(0.48, finiteNum(el.rx ?? el.radius, 50) / 1000)),
+        ry: Math.max(0.01, Math.min(0.48, finiteNum(el.ry ?? el.radius, 35) / 1000)),
+        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'rect') {
+      items.push({
+        id, groupId, kind: 'rect',
+        x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
+        x2: norm1000ToUnit(el.endX ?? el.x2), y2: norm1000ToUnit(el.endY ?? el.y2),
+        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'line') {
+      items.push({
+        id, groupId, kind: 'line',
+        x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
+        x2: norm1000ToUnit(el.endX ?? el.x2), y2: norm1000ToUnit(el.endY ?? el.y2),
+        color, dashed, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'arrow') {
+      items.push({
+        id, groupId, kind: 'arrow',
+        x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
+        x2: norm1000ToUnit(el.endX ?? el.x2), y2: norm1000ToUnit(el.endY ?? el.y2),
+        curved: typeof el.curved === 'boolean' ? el.curved : true,
+        color, dashed, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'path') {
+      const rawPts = Array.isArray(el.points) ? el.points : [];
+      const points = rawPts
+        .filter((p): p is { x: unknown; y: unknown } => typeof p === 'object' && p !== null)
+        .map((p) => ({ x: norm1000ToUnit(p.x), y: norm1000ToUnit(p.y) }));
+      if (points.length >= 2) {
+        items.push({
+          id, groupId, kind: 'path',
+          x: points[0].x, y: points[0].y, points,
+          smooth: typeof el.smooth === 'boolean' ? el.smooth : true,
+          closed: typeof el.closed === 'boolean' ? el.closed : false,
+          color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        });
+      }
+    } else if (kind === 'svg_path' && typeof el.svgPath === 'string' && el.svgPath.trim()) {
+      items.push({
+        id, groupId, kind: 'svg_path',
+        x: norm1000ToUnit(el.x, 500), y: norm1000ToUnit(el.y, 500),
+        svgPath: el.svgPath.trim(),
+        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'icon' && typeof el.iconName === 'string' && el.iconName.trim()) {
+      items.push({
+        id, groupId, kind: 'icon',
+        x: norm1000ToUnit(el.x, 500), y: norm1000ToUnit(el.y, 500),
+        radius: Math.max(0.025, Math.min(0.28, finiteNum(el.radius, 64) / 1000)),
+        iconName: el.iconName.trim().toLowerCase(),
+        color, strokeWidth, label, createdAt: now, expiresAt,
+      });
+    } else if (kind === 'badge') {
+      items.push({
+        id, groupId, kind: 'badge',
+        x: norm1000ToUnit(el.x, 500), y: norm1000ToUnit(el.y, 200),
+        text: typeof el.title === 'string' ? el.title : typeof el.text === 'string' ? el.text : '',
+        badgeValue: el.value !== undefined && el.value !== null ? String(el.value) : undefined,
+        badgeSubtitle: typeof el.subtitle === 'string' ? el.subtitle : undefined,
+        color,
+        background: typeof el.background === 'string' ? el.background : undefined,
+        textColor: typeof el.textColor === 'string' ? el.textColor : undefined,
+        fontSize:
+          typeof el.fontSize === 'number' && Number.isFinite(el.fontSize)
+            ? Math.max(11, Math.min(64, el.fontSize))
+            : undefined,
+        createdAt: now, expiresAt,
+      });
+    } else if (kind === 'note') {
+      items.push({
+        id, groupId, kind: 'note',
+        x: norm1000ToUnit(el.x, 500), y: norm1000ToUnit(el.y, 300),
+        text: typeof el.text === 'string' ? el.text : '',
+        background: typeof el.background === 'string' ? el.background : (defaults.noteBackground || '#ffffff'),
+        textColor: typeof el.textColor === 'string' ? el.textColor : (defaults.noteTextColor || '#111827'),
+        color,
+        fontSize:
+          typeof el.fontSize === 'number' && Number.isFinite(el.fontSize)
+            ? Math.max(10, Math.min(72, el.fontSize))
+            : defaults.fontSize,
+        fontFamily: typeof el.fontFamily === 'string' ? el.fontFamily : defaults.fontFamily,
+        fontWeight: parseFontWeight(el.fontWeight, defaults.fontWeight),
+        createdAt: now, expiresAt,
+      });
+    }
+  }
+
+  return { groupId, replaceGroup, clearFirst, items };
 }
 
 export function summarizeToolCall(call: ToolCall): string {
@@ -752,10 +1140,19 @@ export function summarizeToolCall(call: ToolCall): string {
     }
     case 'press_key':
       return `Press ${String(a.key ?? '')}`;
+    case 'press_keys_burst': {
+      const ks = Array.isArray(a.keys) ? a.keys.map(String) : [];
+      const preview = ks.slice(0, 6).join(' → ') + (ks.length > 6 ? ` (+${ks.length - 6})` : '');
+      return `Burst keys (${ks.length}): ${preview}`;
+    }
     case 'hotkey':
       return `Shortcut ${Array.isArray(a.keys) ? a.keys.join('+') : ''}`;
     case 'wait':
       return `Wait ${finiteNum(a.durationMs, 0)}ms`;
+    case 'watch_screen':
+      return `Watch screen${typeof a.reason === 'string' && a.reason.trim() ? `: ${a.reason.trim().slice(0, 40)}` : ''}`;
+    case 'confirm_action':
+      return `Confirm: ${String(a.summary ?? 'Pending action').slice(0, 56)}`;
     case 'focus_app':
       return `Switch to ${String(a.app ?? 'app')}`;
     case 'show_pointer':
@@ -769,7 +1166,16 @@ export function summarizeToolCall(call: ToolCall): string {
     case 'draw_arrow':
       return `Arrow${label}`;
     case 'draw_path':
-      return `Draw stroke${label}`;
+      return `Ink stroke${label}`;
+    case 'show_badge': {
+      const title = String(a.title ?? a.text ?? '').slice(0, 32);
+      const val = a.value !== undefined ? ` · ${String(a.value)}` : '';
+      return `Badge: ${title}${val}`;
+    }
+    case 'draw_canvas': {
+      const count = Array.isArray(a.elements) ? a.elements.length : 0;
+      return `Canvas draw (${count} element${count === 1 ? '' : 's'})`;
+    }
     case 'show_note':
       return `Note: ${String(a.text ?? '').slice(0, 48)}`;
     case 'update_annotation':
