@@ -28,11 +28,11 @@ export const ACTION_SPEED_PROFILES: Record<ActionSpeed, ActionSpeedProfile> = {
   balanced: {
     label: 'Balanced',
     description: 'Snappy real-time Skydive pace with GPU cursor glide.',
-    cursorGlideMs: 95,
+    cursorGlideMs: 75,
     preClickPauseMs: 0,
-    postActionDelayMs: 16,
-    typeCharDelayMs: 2,
-    dragDurationMs: 120,
+    postActionDelayMs: 8,
+    typeCharDelayMs: 1,
+    dragDurationMs: 100,
   },
   fast: {
     label: 'Fast',
@@ -61,8 +61,8 @@ export const MODEL_SPEED_PROFILES: Record<ModelSpeed, ModelSpeedProfile> = {
     description: 'Balanced sharp screenshots (1440px, Q84) with high grounding accuracy.',
     maxCaptureWidth: 1440,
     jpegQuality: 84,
-    frameIntervalMs: 650,
-    maxTokens: 1600,
+    frameIntervalMs: 480,
+    maxTokens: 4096,
     reasoningEffort: 'low',
   },
   fastest: {
@@ -70,8 +70,8 @@ export const MODEL_SPEED_PROFILES: Record<ModelSpeed, ModelSpeedProfile> = {
     description: 'Compact fast frames (1152px, Q70), 1-frame history, and minimal reasoning.',
     maxCaptureWidth: 1152,
     jpegQuality: 70,
-    frameIntervalMs: 300,
-    maxTokens: 900,
+    frameIntervalMs: 240,
+    maxTokens: 2048,
     reasoningEffort: 'low',
   },
 };
@@ -295,7 +295,8 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
     sessionAllowedCategories: [],
   },
   usage: {
-    maxSessionMinutes: 60,
+    // 0 = unlimited session duration (no irritating 60m interruption; still configurable in Settings).
+    maxSessionMinutes: 0,
     // 0 = unlimited steps per task (users can still set a custom cap in Settings).
     maxStepsPerTask: 0,
     warnThreshold: 0.8,

@@ -59,7 +59,97 @@ import { redactSensitiveText } from './privacy-shield';
 import { buildSystemPrompt } from './prompt';
 import { computeEncodedFrameDelta } from './visual-proof';
 
-export const PAINT_MAX_SETUP_STEPS = 6;
+export const PAINT_MAX_SETUP_STEPS = 4;
+
+const TERMINAL_APP_RE =
+  /^(cmd|cmd\.exe|command prompt|powershell|powershell\.exe|pwsh|terminal|windows terminal|wt|wt\.exe|bash|zsh|sh|iterm|iterm2|konsole|gnome-terminal|alacritty|kitty|wezterm)$/i;
+
+const TERMINAL_TASK_RE =
+  /\b(terminal|command prompt|cmd|powershell|pwsh|shell|bash|zsh|cli|console|git|npm|pnpm|yarn|python|node|pip|cargo|docker|ssh|script|compile|build|test|run command|run\s+`)\b/i;
+
+const BROWSER_APP_RE = /\b(chrome|chromium|firefox|edge|msedge|safari|brave|arc|opera|vivaldi)\b/i;
+
+export function checkTaskScopeViolation(
+  call: ToolCall,
+  taskPrompt: string,
+  isPaintDrawingTask: boolean,
+): string | null {
+  const prompt = taskPrompt.trim();
+  if (call.name === 'focus_app') {
+    const targetApp = String(call.args.app ?? '').trim();
+    if (TERMINAL_APP_RE.test(targetApp) && !TERMINAL_TASK_RE.test(prompt)) {
+      return `Blocked by Task Scope Guard: "${targetApp}" is a terminal/shell, which was not requested. Stay inside the requested application instead of opening a terminal.`;
+    }
+  }
+  if (isPaintDrawingTask) {
+    if (call.name === 'hotkey') {
+      const keys = (Array.isArray(call.args.keys) ? call.args.keys : []).map((k) =>
+        String(k).trim().toLowerCase(),
+      );
+      const hasCloseChord =
+        (keys.includes('alt') && keys.includes('f4')) ||
+        ((keys.includes('ctrl') || keys.includes('control') || keys.includes('cmd') || keys.includes('command')) &&
+          (keys.includes('w') || keys.includes('q')));
+      if (hasCloseChord && !/\b(close|quit|exit)\b/i.test(prompt)) {
+        return 'Blocked by Task Scope Guard: do not close open windows or browsers (e.g. Chrome/reference image) during a drawing task. Keep the reference visible and draw directly on the canvas.';
+      }
+    }
+    if (call.name === 'click' || call.name === 'click_element') {
+      const lbl = String(call.args.label ?? '').toLowerCase();
+      if (/\b(close|exit|quit)\b/.test(lbl) && BROWSER_APP_RE.test(lbl) && !/\b(close|quit|exit)\b/i.test(prompt)) {
+        return 'Blocked by Task Scope Guard: do not close the browser or reference window during a drawing task.';
+      }
+    }
+  }
+  return null;
+}
+
+export function formatShortActionStatus(call: ToolCall): string {
+  const a = call.args;
+  const label = typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 32) : '';
+  switch (call.name) {
+    case 'focus_app':
+      return `Opening ${String(a.app ?? 'app').slice(0, 28)}…`;
+    case 'click':
+    case 'click_element':
+    case 'double_click':
+    case 'right_click':
+    case 'middle_click':
+      return label ? `Clicking ${label}…` : 'Clicking…';
+    case 'type_text':
+      return 'Writing…';
+    case 'press_key':
+    case 'press_keys_burst':
+    case 'hotkey':
+      return label ? `${label}…` : 'Typing…';
+    case 'drag':
+    case 'drag_path':
+      return label ? `Drawing ${label}…` : 'Drawing…';
+    case 'scroll':
+      return 'Scrolling…';
+    case 'draw_canvas':
+    case 'draw_path':
+    case 'draw_circle':
+    case 'draw_rect':
+    case 'draw_arrow':
+    case 'spotlight':
+      return 'Drawing on screen…';
+    case 'show_note':
+    case 'show_badge':
+      return 'Showing note…';
+    case 'read_ui_tree':
+    case 'screenshot':
+      return 'Looking…';
+    case 'zoom_region':
+      return 'Zooming in…';
+    case 'watch_screen':
+      return 'Watching…';
+    case 'wait':
+      return 'Waiting…';
+    default:
+      return summarizeToolCall(call).slice(0, 48);
+  }
+}
 
 export function isHonestInabilitySummary(summary: string): boolean {
   const s = summary.trim().toLowerCase();
@@ -75,7 +165,7 @@ export function isPaintAppDrawingRequest(prompt: string): boolean {
   if (/\b(on[\s-]?screen|overlay|scoreboard|badge|rock paper scissors|spotlight|highlight|circle the|arrow to)\b/i.test(p)) {
     return false;
   }
-  const hasDrawVerb = /\b(draw|paint|sketch|doodle|brush|pencil|trace|illustrate)\b/i.test(p);
+  const hasDrawVerb = /\b(draw|paint|sketch|doodle|brush|pencil|trace|illustrate|portrait)\b/i.test(p);
   const hasPaintContext = /\b(paint|mspaint|ms paint|photoshop|gimp|krita|excalidraw|freeform|canvas|kolourpaint|pinta|inkscape|sketchbook|drawing app)\b/i.test(
     p,
   );
@@ -185,6 +275,12 @@ export class AgentLoop {
   private timeline: StepEvent[] = [];
   private messages: AgentTurnMessage[] = [];
   private sessionAllowedCategories = new Set<RiskCategory>();
+  private deniedCategoriesInTask = new Set<RiskCategory>();
+  private deniedByUser = false;
+  private runGeneration = 0;
+  private stoppedByUser = false;
+  private currentTaskPrompt = '';
+  private uiTreeCache: { frameKey: string; query: string; result: UiTreeResult; at: number } | null = null;
   private frameDiff = new FrameDiffDetector();
   private groundingCache = new GroundingCache(12);
   private loopGuard = new LoopGuard();
@@ -203,6 +299,7 @@ export class AgentLoop {
   private elapsedTimer?: ReturnType<typeof setInterval>;
   private persistTimer?: ReturnType<typeof setTimeout>;
   private expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private expirySweepTimer?: ReturnType<typeof setInterval>;
   private activeRun = false;
   private queuedSteering?: { text: string; source: 'text' | 'voice' };
 
@@ -267,6 +364,7 @@ export class AgentLoop {
   }
 
   getSnapshot(): SessionSnapshot {
+    this.pruneExpiredAnnotations();
     const settings = this.deps.getSettings();
     const provider = this.getActiveProvider();
     const elapsedSec =
@@ -430,13 +528,11 @@ export class AgentLoop {
     if (maxSessionMinutes > 0 && this.sessionStartedAt > 0) {
       const elapsedMin = (Date.now() - this.sessionStartedAt) / 60000;
       const ratio = elapsedMin / maxSessionMinutes;
-      if (ratio >= 1) {
-        this.canResume = true;
-        this.budgetWarning = `Session reached ${maxSessionMinutes}m soft budget cap.`;
-        return true;
-      }
-      if (ratio >= warnThreshold && !this.budgetWarning) {
-        this.budgetWarning = `${Math.round(elapsedMin)}m / ${maxSessionMinutes}m session budget used.`;
+      if (ratio >= 1 && !this.budgetWarning) {
+        // Non-blocking informational notice only — never interrupt an active run.
+        this.budgetWarning = `Session active for ${Math.round(elapsedMin)}m (soft reminder: ${maxSessionMinutes}m).`;
+      } else if (ratio >= warnThreshold && !this.budgetWarning) {
+        this.budgetWarning = `${Math.round(elapsedMin)}m / ${maxSessionMinutes}m session timer.`;
       }
     }
 
@@ -481,7 +577,7 @@ export class AgentLoop {
       try {
         await this.connectRealtime(provider);
         this.state = 'listening';
-        this.statusLine = `Listening live (${provider.name})`;
+        this.statusLine = 'Listening…';
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
         this.state = 'error';
@@ -492,8 +588,8 @@ export class AgentLoop {
       this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
       this.statusLine =
         this.state === 'listening'
-          ? 'Listening — speak a command…'
-          : 'Ready — type an instruction or "/" for commands';
+          ? 'Listening…'
+          : 'Ready';
     }
     this.emit();
   }
@@ -664,13 +760,18 @@ export class AgentLoop {
     this.sessionStartedAt = 0;
     this.stepCount = 0;
     this.sessionAllowedCategories.clear();
+    this.deniedCategoriesInTask.clear();
+    this.deniedByUser = false;
+    this.uiTreeCache = null;
     // Auto-clear lingering notes and Teach annotations when stopping a session.
     this.clearAnnotations();
     this.deps.onOverlayResetInteractive?.();
     this.emit();
   }
 
-  interrupt(reason = 'Interrupted'): void {
+  interrupt(reason = 'Stopped'): void {
+    this.runGeneration++;
+    this.stoppedByUser = true;
     this.abortController?.abort();
     this.abortController = null;
     this.realtime?.interrupt();
@@ -780,6 +881,8 @@ export class AgentLoop {
   }
 
   newSession(): void {
+    this.runGeneration++;
+    this.stoppedByUser = true;
     this.abortController?.abort();
     this.abortController = null;
     this.queuedSteering = undefined;
@@ -804,17 +907,22 @@ export class AgentLoop {
     this.lastVoiceErrorMsg = '';
     this.isPaintDrawingTask = false;
     this.isMultiStepTask = false;
+    this.currentTaskPrompt = '';
     this.taskComputerActions = 0;
     this.taskDragStrokes = 0;
     this.taskSetupStepsBeforeStroke = 0;
     this.finishRejectedOnce = false;
     this.paintSetupAborted = false;
+    this.deniedByUser = false;
+    this.deniedCategoriesInTask.clear();
+    this.uiTreeCache = null;
     this.messages = [];
     this.transcript = [];
     this.timeline = [];
     for (const id of Array.from(this.expiryTimers.keys())) {
       this.clearExpiryTimer(id);
     }
+    this.stopExpirySweep();
     this.annotations = [];
     this.sessionAllowedCategories.clear();
     this.frameDiff.reset();
@@ -838,6 +946,8 @@ export class AgentLoop {
     this.lastError = undefined;
     this.canRetry = false;
     this.canResume = false;
+    this.deniedByUser = false;
+    this.stoppedByUser = false;
     this.taskEnded = false;
     this.deps.executor.resetCursorBaseline();
     this.addTranscript('system', 'Retrying failed step…');
@@ -852,6 +962,8 @@ export class AgentLoop {
     this.lastError = undefined;
     this.canResume = false;
     this.canRetry = false;
+    this.deniedByUser = false;
+    this.stoppedByUser = false;
     if (this.taskCapReached) {
       this.extraTaskSteps += 25;
       this.taskCapReached = false;
@@ -859,7 +971,7 @@ export class AgentLoop {
     }
     if (this.messages.length === 0) {
       this.state = 'paused';
-      this.statusLine = 'Ready — type an instruction to continue';
+      this.statusLine = 'Ready';
       this.emit();
       return;
     }
@@ -884,11 +996,16 @@ export class AgentLoop {
 
   /**
    * Recognizes natural spoken or typed confirmations during an anchored review pause
-   * (e.g. "okay yeah go ahead and send it" -> approve, "no cancel" -> deny).
+   * (e.g. "allow this task" -> approve_session, "go ahead and send it" -> approve, "no cancel" -> deny).
    */
   private parseConfirmationSpeech(raw: string): ConfirmDecision | null {
     const clean = raw.trim().toLowerCase().replace(/[.,!?]+$/g, '').trim();
     if (!clean || clean.length > 72) return null;
+    if (
+      /^(allow\s+(this\s+task|for\s+this\s+task|all|session|everything)|always\s+allow(\s+this\s+task)?|approve\s+(this\s+task|all|session)|yes\s+(to\s+all|always|for\s+this\s+task)|trust\s+this\s+task|don'?t\s+ask\s+again)$/.test(clean)
+    ) {
+      return 'approve_session';
+    }
     if (
       /^(no|nope|nah|cancel|deny|don'?t(\s+send|\s+do\s+it|\s+delete)?|never\s*mind|abort|stop|skip|reject)$/.test(clean) ||
       /\b(don'?t\s+(send|delete|do|submit|run)|cancel\s+it|deny\s+it)\b/.test(clean)
@@ -908,11 +1025,11 @@ export class AgentLoop {
     const clean = text.trim();
     if (!clean) return;
 
-    // Skydive-style voice/text approval while anchored review gate is waiting (e.g. "go ahead and send it").
+    // Skydive-style voice/text approval while anchored review gate is waiting (e.g. "allow", "allow this task", "deny").
     // Benson echo-safety guard: never auto-approve from voice while SpaceDive's own TTS is speaking.
     if (this.pendingConfirmation) {
       const verdict = this.parseConfirmationSpeech(clean);
-      if (verdict && !(source === 'voice' && this.speaking && verdict === 'approve')) {
+      if (verdict && !(source === 'voice' && this.speaking && verdict !== 'deny')) {
         this.addTranscript('user', clean, { source });
         this.resolveConfirmation(this.pendingConfirmation.id, verdict);
         return;
@@ -931,6 +1048,8 @@ export class AgentLoop {
     this.voiceError = false;
     this.lastVoiceErrorMsg = '';
     this.canResume = false;
+    this.deniedByUser = false;
+    this.stoppedByUser = false;
     this.taskCapReached = false;
     this.deps.executor.resetCursorBaseline();
 
@@ -938,7 +1057,7 @@ export class AgentLoop {
       this.addTranscript('user', clean, { source });
       this.realtime.sendText(clean);
       this.state = 'thinking';
-      this.statusLine = 'Steering live session…';
+      this.statusLine = 'Thinking…';
       this.emit();
       return;
     }
@@ -962,6 +1081,8 @@ export class AgentLoop {
       this.taskCapReached = false;
       this.budgetWarning = undefined;
       this.sessionAllowedCategories.clear();
+      this.deniedCategoriesInTask.clear();
+      this.uiTreeCache = null;
       this.loopGuard.reset();
       this.taskEnded = false;
       // Auto-clear previous task's notes/Teach annotations unless the user explicitly asks to edit/recolor them.
@@ -972,6 +1093,7 @@ export class AgentLoop {
       }
     }
 
+    this.currentTaskPrompt = clean;
     this.isPaintDrawingTask = isPaintAppDrawingRequest(clean);
     this.isMultiStepTask = isMultiStepActionRequest(clean);
     this.taskComputerActions = 0;
@@ -1065,6 +1187,8 @@ export class AgentLoop {
   }
 
   private async runTurnLoop(initialPrompt: string | undefined, source: 'text' | 'voice'): Promise<void> {
+    const myGen = ++this.runGeneration;
+    this.stoppedByUser = false;
     this.activeRun = true;
     let promptText: string | undefined = initialPrompt;
     let promptSource = source;
@@ -1072,9 +1196,12 @@ export class AgentLoop {
 
     try {
       while (promptText || resumeExisting) {
+        if (this.stoppedByUser || this.runGeneration !== myGen) break;
         const controller = new AbortController();
         this.abortController = controller;
         this.queuedSteering = undefined;
+        const isCancelled = () =>
+          controller.signal.aborted || this.stoppedByUser || this.runGeneration !== myGen;
 
         const settings = this.deps.getSettings();
         const provider = this.getActiveProvider();
@@ -1086,7 +1213,7 @@ export class AgentLoop {
         let turnCaptureMs = 0;
         if (promptText) {
           this.state = 'thinking';
-          this.statusLine = 'Observing screen…';
+          this.statusLine = 'Looking…';
           this.emit();
 
           let frame: CaptureFrame | undefined;
@@ -1105,6 +1232,8 @@ export class AgentLoop {
             this.lastFrameBase64 = frame.base64;
           }
 
+          if (isCancelled()) break;
+
           this.messages.push({ role: 'user', text: promptText, image: frame });
           this.pruneHistory();
           promptText = undefined;
@@ -1112,7 +1241,8 @@ export class AgentLoop {
         resumeExisting = false;
 
         let finished = false;
-        while (!finished && !controller.signal.aborted) {
+        let truncationRetries = 0;
+        while (!finished && !isCancelled()) {
           if (this.checkBudgets()) {
             this.state = 'paused';
             this.statusLine = this.budgetWarning ?? 'Budget cap reached';
@@ -1137,18 +1267,18 @@ export class AgentLoop {
           });
 
           this.state = 'thinking';
-          this.statusLine = `Thinking (${activeModelLabel})…`;
-          this.pushTimeline('plan', `Plan via ${activeModelLabel}`, 'running');
+          this.statusLine = 'Thinking…';
+          this.pushTimeline('plan', 'Thinking…', 'running');
           this.emit();
 
           const t0 = Date.now();
           let resp;
           let usedProviderKind: ProviderProfile['kind'] = adapter.profile.kind;
-          const runWithRetry = async (target: TurnModelAdapter, label: string) => {
+          const runWithRetry = async (target: TurnModelAdapter) => {
             const maxAttempts = 3;
             let lastErr: unknown;
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-              if (controller.signal.aborted) {
+              if (isCancelled()) {
                 throw new Error('Aborted');
               }
               try {
@@ -1161,39 +1291,44 @@ export class AgentLoop {
                 });
               } catch (err) {
                 lastErr = err;
-                const userAborted = controller.signal.aborted;
+                const userAborted = isCancelled();
                 const retryable = !userAborted && isTransientError(err);
                 if (!retryable || attempt >= maxAttempts) {
                   throw err;
                 }
                 const nextAttempt = attempt + 1;
                 const delayMs = attempt === 1 ? 400 : 1200;
-                this.statusLine = `Retrying ${label}… ${nextAttempt}/${maxAttempts}`;
+                this.statusLine = `Retrying… (${nextAttempt}/${maxAttempts})`;
                 this.pushTimeline('plan', `Retrying… ${nextAttempt}/${maxAttempts}`, 'running');
                 this.emit();
                 await sleepAbortable(delayMs, controller.signal);
+                if (isCancelled()) {
+                  throw new Error('Aborted');
+                }
               }
             }
             throw lastErr;
           };
 
           try {
-            resp = await runWithRetry(adapter, activeModelLabel);
+            resp = await runWithRetry(adapter);
           } catch (primaryErr) {
-            const fb = !controller.signal.aborted ? this.getFallbackProvider(provider.id) : null;
+            const fb = !isCancelled() ? this.getFallbackProvider(provider.id) : null;
             if (!fb) throw primaryErr;
             const fbLabel = deriveProviderDisplayLabel(fb);
             this.addTranscript(
               'system',
-              `Primary provider failed — failing over to ${fbLabel} (${fb.model}).`,
+              `Primary provider unavailable — switching to backup provider (${fbLabel}).`,
               { status: 'paused' },
             );
-            this.pushTimeline('plan', `Failover → ${fbLabel}`, 'running');
+            this.pushTimeline('plan', 'Switching to backup provider…', 'running');
             this.emit();
             const fbAdapter = adapterFactory(fb);
             usedProviderKind = fbAdapter.profile.kind;
-            resp = await runWithRetry(fbAdapter, fb.model || fbLabel);
+            resp = await runWithRetry(fbAdapter);
           }
+
+          if (isCancelled()) break;
 
           const turnMs = Date.now() - t0;
           this.lastLatencyMs = turnMs;
@@ -1210,6 +1345,33 @@ export class AgentLoop {
             this.costKnown = false;
             this.costIsFree = false;
           }
+
+          // Recover cleanly if a reasoning model hits output token limit before emitting a tool call.
+          if (resp.truncated && resp.toolCalls.length === 0) {
+            if (truncationRetries < 2 && !isCancelled()) {
+              truncationRetries++;
+              this.statusLine = 'Planning concisely…';
+              this.pushTimeline('plan', 'Retrying concise plan', 'running', turnMs);
+              this.emit(false);
+              this.messages.push({
+                role: 'user',
+                text: 'Your previous turn hit the output token limit before calling a tool. Keep reasoning minimal and immediately emit 1–2 concise tool calls (e.g., a single drag_path stroke or compact draw_canvas chunk) right now.',
+              });
+              this.pruneHistory();
+              continue;
+            }
+            const fallbackMsg = 'Response hit the output token limit before acting. Click Retry or try a shorter step.';
+            this.lastError = fallbackMsg;
+            this.canRetry = true;
+            this.state = 'error';
+            this.statusLine = fallbackMsg;
+            this.addTranscript('system', fallbackMsg, { status: 'error' });
+            this.taskEnded = true;
+            finished = true;
+            break;
+          }
+          truncationRetries = 0;
+
           this.pushTimeline(
             'plan',
             resp.toolCalls.length > 0
@@ -1219,7 +1381,7 @@ export class AgentLoop {
             turnMs,
           );
 
-          if (controller.signal.aborted) break;
+          if (isCancelled()) break;
 
           if (resp.text) {
             this.addTranscript('assistant', resp.text, { source: promptSource });
@@ -1248,7 +1410,7 @@ export class AgentLoop {
             };
             turnCaptureMs = 0;
             this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
-            this.statusLine = resp.text ? resp.text.slice(0, 72) : 'Waiting for your next instruction';
+            this.statusLine = resp.text ? resp.text.slice(0, 72) : 'Ready';
             this.taskEnded = true;
             finished = true;
             break;
@@ -1264,11 +1426,11 @@ export class AgentLoop {
           let reobserve = false;
           let turnActionMs = 0;
           const isPointerClickOrDrag = (name: string) =>
-            name === 'click' || name === 'click_element' || name === 'double_click' || name === 'right_click' || name === 'middle_click' || name === 'drag';
+            name === 'click' || name === 'click_element' || name === 'double_click' || name === 'right_click' || name === 'middle_click' || name === 'drag' || name === 'drag_path';
           try {
             for (let idx = 0; idx < resp.toolCalls.length; idx++) {
               const call = resp.toolCalls[idx];
-              if (controller.signal.aborted || denied || reobserve) break;
+              if (isCancelled() || denied || reobserve) break;
               const nextCall = resp.toolCalls[idx + 1];
               const isClickAction =
                 call.name === 'click' || call.name === 'click_element' || call.name === 'double_click' || call.name === 'right_click';
@@ -1293,7 +1455,7 @@ export class AgentLoop {
                 tr.ok ? 'ok' : 'blocked',
                 stepDt,
               );
-              if (tr.output.startsWith('User denied')) {
+              if (tr.output.startsWith('User denied') || tr.output.startsWith('Blocked: this destructive action category was already denied')) {
                 denied = true;
                 finished = true;
                 this.canResume = true;
@@ -1313,7 +1475,7 @@ export class AgentLoop {
                 this.taskEnded = true;
                 this.canRetry = false;
                 this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
-                this.statusLine = String(call.args.summary ?? 'Task complete');
+                this.statusLine = String(call.args.summary ?? 'Done');
                 break;
               }
               if ((this.state as SessionState) === 'paused') {
@@ -1362,7 +1524,7 @@ export class AgentLoop {
           this.emit();
         }
 
-        if (this.queuedSteering) {
+        if (this.queuedSteering && !this.stoppedByUser && this.runGeneration === myGen) {
           const next: { text: string; source: 'text' | 'voice' } = this.queuedSteering;
           this.queuedSteering = undefined;
           promptText = next.text;
@@ -1372,7 +1534,7 @@ export class AgentLoop {
         }
       }
     } catch (err) {
-      if (this.queuedSteering) {
+      if (this.queuedSteering && !this.stoppedByUser && this.runGeneration === myGen) {
         const next: { text: string; source: 'text' | 'voice' } = this.queuedSteering;
         this.queuedSteering = undefined;
         promptText = next.text;
@@ -1380,12 +1542,17 @@ export class AgentLoop {
         await this.runTurnLoop(next.text, next.source);
         return;
       }
-      if (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted')) {
+      if (this.deniedByUser) {
+        this.canRetry = false;
+        this.canResume = true;
+        this.state = 'paused';
+        this.statusLine = 'Action denied — click Resume or send a new instruction';
+      } else if (this.stoppedByUser || this.runGeneration !== myGen || (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted'))) {
         this.taskEnded = true;
         this.canRetry = false;
         if (this.state === 'thinking' || this.state === 'acting') {
           this.state = 'paused';
-          this.statusLine = 'Paused';
+          this.statusLine = 'Stopped';
         }
       } else {
         this.taskEnded = true;
@@ -1398,8 +1565,10 @@ export class AgentLoop {
         this.addTranscript('system', `Error: ${msg}`, { status: 'error' });
       }
     } finally {
-      this.activeRun = false;
-      this.abortController = null;
+      if (this.runGeneration === myGen) {
+        this.activeRun = false;
+        this.abortController = null;
+      }
       this.emit();
     }
   }
@@ -1427,7 +1596,20 @@ export class AgentLoop {
       };
     }
 
-    // Safety review gate (sessionAllowedCategories kept in RAM only!).
+    // Task Scope Guard: prevent opening unrequested terminals or closing browsers during drawing tasks.
+    const scopeViolation = checkTaskScopeViolation(call, this.currentTaskPrompt, this.isPaintDrawingTask);
+    if (scopeViolation) {
+      this.addTranscript('action', `Scope guard: ${summary}`, { source: 'tool', status: 'blocked' });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        output: scopeViolation,
+      };
+    }
+
+    // Safety review gate (sessionAllowedCategories & deniedCategoriesInTask kept in RAM only!).
     const safetyView = {
       ...settings.safety,
       sessionAllowedCategories: Array.from(this.sessionAllowedCategories),
@@ -1437,12 +1619,28 @@ export class AgentLoop {
       if (el) call.args.label = el.name;
     }
     const risk = assessToolCallRisk(call, safetyView, settings.customInstructions);
+    if (risk.category && this.deniedCategoriesInTask.has(risk.category)) {
+      this.canResume = true;
+      this.state = 'paused';
+      this.statusLine = 'Action denied — click Resume or send a new instruction';
+      this.addTranscript('action', `Blocked (already denied): ${summary}`, { source: 'tool', status: 'blocked' });
+      this.emit();
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        ok: false,
+        output: 'Blocked: this destructive action category was already denied by the user in this task. Do NOT attempt or re-ask it.',
+      };
+    }
     if (risk.requiresConfirm) {
       const decision = await this.awaitConfirmation(call, summary, risk);
       if (decision === 'deny' || signal.aborted) {
-        this.canResume = !signal.aborted;
+        if (decision === 'deny' && risk.category) {
+          this.deniedCategoriesInTask.add(risk.category);
+        }
+        this.canResume = this.deniedByUser || !signal.aborted;
         this.addTranscript('action', `Denied: ${summary}`, { source: 'tool', status: 'blocked' });
-        if (!signal.aborted) {
+        if (this.deniedByUser || !signal.aborted) {
           const note = `Skipped "${summary}" as requested. Tell me how you'd like to proceed or click Resume to continue another way.`;
           this.addTranscript('assistant', note, { source: 'tool' });
           this.showSpeechOnScreen(note);
@@ -1704,13 +1902,14 @@ export class AgentLoop {
         };
       }
       this.state = 'acting';
-      this.statusLine = summary;
+      this.statusLine = formatShortActionStatus(call);
       this.emit();
       const res = await focusOrLaunchApp(String(call.args.app ?? ''), {
         launchIfMissing: Boolean(call.args.launchIfMissing),
         dryRun: settings.dryRun,
         signal,
       });
+      this.uiTreeCache = null;
       this.addTranscript('action', res.message, { source: 'tool', status: res.ok ? 'ok' : 'error' });
       this.emit();
       return {
@@ -1723,6 +1922,7 @@ export class AgentLoop {
 
     if (call.name === 'screenshot') {
       const frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
+      if (frame?.base64) this.lastFrameBase64 = frame.base64;
       return {
         toolCallId: call.id,
         name: call.name,
@@ -1759,14 +1959,30 @@ export class AgentLoop {
     if (call.name === 'read_ui_tree') {
       const display = fixedDisplay ?? this.deps.resolveDisplay(settings.preferredDisplayId);
       const query = typeof call.args.query === 'string' ? call.args.query : '';
-      const reader = this.deps.readUiTree ?? readUiTree;
-      const runRead = () => reader(display, { query, dryRun: settings.dryRun, signal });
-      const res = this.deps.withInputTargetReady
-        ? await this.deps.withInputTargetReady(
-            { isKeyboard: true, display, dryRun: settings.dryRun },
-            runRead,
-          )
-        : await runRead();
+      const frameKey = this.lastFrameBase64 ? `${this.lastFrameBase64.length}:${this.lastFrameBase64.slice(0, 64)}:${this.lastFrameBase64.slice(-64)}` : '';
+      const now = Date.now();
+      let res: UiTreeResult;
+      if (
+        this.uiTreeCache &&
+        frameKey &&
+        this.uiTreeCache.frameKey === frameKey &&
+        this.uiTreeCache.query === query &&
+        now - this.uiTreeCache.at < 2500
+      ) {
+        res = this.uiTreeCache.result;
+      } else {
+        const reader = this.deps.readUiTree ?? readUiTree;
+        const runRead = () => reader(display, { query, dryRun: settings.dryRun, signal });
+        res = this.deps.withInputTargetReady
+          ? await this.deps.withInputTargetReady(
+              { isKeyboard: true, display, dryRun: settings.dryRun },
+              runRead,
+            )
+          : await runRead();
+        if (res.ok && frameKey) {
+          this.uiTreeCache = { frameKey, query, result: res, at: now };
+        }
+      }
       if (res.ok) {
         this.lastUiElements = res.elements;
         for (const el of res.elements) {
@@ -1941,7 +2157,7 @@ export class AgentLoop {
 
     if (computerAction) {
       this.state = 'acting';
-      this.statusLine = summary;
+      this.statusLine = formatShortActionStatus(call);
       this.emit();
 
       let waitWarning = '';
@@ -2044,7 +2260,7 @@ export class AgentLoop {
         computerAction.x !== undefined &&
         computerAction.y !== undefined;
       const isDragLike =
-        computerAction.type === 'drag' &&
+        (computerAction.type === 'drag' || computerAction.type === 'drag_path') &&
         computerAction.x !== undefined &&
         computerAction.y !== undefined &&
         computerAction.endX !== undefined &&
@@ -2063,12 +2279,16 @@ export class AgentLoop {
 
       const prevB64 = this.lastFrameBase64;
       let frame: CaptureFrame | undefined;
+      let autoZoomFrame: CaptureFrame | undefined;
       if (!skipPostCapture) {
         try {
           frame = dragLine
             ? await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint, dragLine)
             : await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed, markPoint);
-          if (frame?.base64) this.lastFrameBase64 = frame.base64;
+          if (frame?.base64) {
+            this.lastFrameBase64 = frame.base64;
+            this.uiTreeCache = null;
+          }
         } catch {
           // Optional post-action frame
         }
@@ -2080,10 +2300,27 @@ export class AgentLoop {
           : undefined;
       let proofNote = '';
       if (delta && !delta.changed && !settings.dryRun) {
-        proofNote = isDragLike
-          ? ' Warning: no visual change detected after this drag — confirm the active drawing tool and coordinates before retrying (max 1 corrective retry).'
-          : ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
         this.groundingCache.invalidate();
+        if (isClickLike && markPoint && this.deps.captureRegion) {
+          const cx = Math.round(markPoint.x * 1000);
+          const cy = Math.round(markPoint.y * 1000);
+          const region: ZoomRegion1000 = {
+            x1: Math.max(0, cx - 140),
+            y1: Math.max(0, cy - 140),
+            x2: Math.min(1000, cx + 140),
+            y2: Math.min(1000, cy + 140),
+          };
+          try {
+            autoZoomFrame = await this.deps.captureRegion(settings.preferredDisplayId, region);
+            proofNote = ` Warning: no visual change detected after click at (${cx}, ${cy}). Auto-attached a 2x zoomed coordinate grid covering x=[${region.x1}..${region.x2}], y=[${region.y1}..${region.y2}] — read the exact target center from the grid labels and click accurately.`;
+          } catch {
+            proofNote = ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
+          }
+        } else {
+          proofNote = isDragLike
+            ? ' Warning: no visual change detected after this drag — confirm the active drawing tool and coordinates before retrying (max 1 corrective retry).'
+            : ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
+        }
       } else if (delta?.changed && delta.changedBox) {
         proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
       }
@@ -2106,6 +2343,9 @@ export class AgentLoop {
       if (isDragLike) {
         this.taskDragStrokes++;
         this.taskSetupStepsBeforeStroke = 0;
+        if (this.isPaintDrawingTask && this.taskDragStrokes === 1) {
+          paintNote = ' Checkpoint: first stroke placed on the canvas! Compare with the reference image and continue with smooth drag_path curves.';
+        }
       } else if (this.isPaintDrawingTask && this.taskDragStrokes === 0) {
         this.taskSetupStepsBeforeStroke++;
         if (this.taskSetupStepsBeforeStroke >= PAINT_MAX_SETUP_STEPS) {
@@ -2127,23 +2367,26 @@ export class AgentLoop {
           };
         }
         if (this.taskSetupStepsBeforeStroke >= PAINT_MAX_SETUP_STEPS - 2) {
-          paintNote = ` Warning: ${this.taskSetupStepsBeforeStroke}/${PAINT_MAX_SETUP_STEPS} setup steps used with 0 drawing strokes. Keep any reference visible, stop tweaking tools, and place a continuous drag stroke on the canvas immediately.`;
+          paintNote = ` Warning: ${this.taskSetupStepsBeforeStroke}/${PAINT_MAX_SETUP_STEPS} setup steps used with 0 drawing strokes. Keep any reference visible, stop tweaking tools, and place a continuous drag_path or drag stroke on the canvas immediately.`;
         }
       }
 
-      const verifyNote = dragLine && frame
-        ? ` Verify the emerald start dot (${Math.round(dragLine.x1 * 1000)}, ${Math.round(dragLine.y1 * 1000)}) → magenta end crosshair (${Math.round(dragLine.x2 * 1000)}, ${Math.round(dragLine.y2 * 1000)}) drew the intended shape/tool; keep any reference visible and allow at most 1 corrective retry before moving on or asking the user.`
-        : markPoint && frame
-          ? ` Verify the magenta crosshair at (${Math.round(markPoint.x * 1000)}, ${Math.round(markPoint.y * 1000)}) hit the intended element; if off-target, adjust directly from the marker.`
-          : '';
+      const attachedFrame = autoZoomFrame ?? frame;
+      const verifyNote = autoZoomFrame
+        ? ''
+        : dragLine && frame
+          ? ` Verify the emerald start dot (${Math.round(dragLine.x1 * 1000)}, ${Math.round(dragLine.y1 * 1000)}) → magenta end crosshair (${Math.round(dragLine.x2 * 1000)}, ${Math.round(dragLine.y2 * 1000)}) drew the intended shape/tool; keep any reference visible and allow at most 1 corrective retry before moving on or asking the user.`
+          : markPoint && frame
+            ? ` Verify the magenta crosshair at (${Math.round(markPoint.x * 1000)}, ${Math.round(markPoint.y * 1000)}) hit the intended element; if off-target, adjust directly from the marker.`
+            : '';
 
       return {
         toolCallId: call.id,
         name: call.name,
         ok: true,
         output: `Executed: ${summary} via ${outcome.driverUsed}.${proofNote}${paintNote}${waitWarning}${verdict.warning ? ` ${verdict.warning}` : ''}${verifyNote}`,
-        imageBase64: frame?.base64,
-        imageMime: frame?.mimeType,
+        imageBase64: attachedFrame?.base64,
+        imageMime: attachedFrame?.mimeType,
       };
     }
 
@@ -2229,14 +2472,25 @@ export class AgentLoop {
 
   resolveConfirmation(id: string, decision: ConfirmDecision): void {
     if (!this.pendingConfirmation || this.pendingConfirmation.id !== id) return;
-    this.clearPendingConfirm(decision);
-    if (decision !== 'deny' && this.state === 'awaiting_confirm') {
-      this.state = 'acting';
-      this.statusLine = 'Approved — continuing…';
-    } else if (decision === 'deny' && this.state === 'awaiting_confirm') {
+    const deniedCategory = this.pendingConfirmation.risk.category;
+    if (decision === 'deny') {
+      this.deniedByUser = true;
+      if (deniedCategory) {
+        this.deniedCategoriesInTask.add(deniedCategory);
+      }
+      this.clearPendingConfirm('deny');
+      // Immediately cancel any in-flight work so the denied action can NEVER execute or re-fire.
+      this.abortController?.abort();
       this.state = 'paused';
       this.canResume = true;
       this.statusLine = 'Action denied — click Resume or send a new instruction';
+      this.emit();
+      return;
+    }
+    this.clearPendingConfirm(decision);
+    if (this.state === 'awaiting_confirm') {
+      this.state = 'acting';
+      this.statusLine = 'Continuing…';
     }
     this.emit();
   }
@@ -2338,20 +2592,64 @@ export class AgentLoop {
     }
   }
 
+  private stopExpirySweep(): void {
+    if (this.expirySweepTimer) {
+      clearInterval(this.expirySweepTimer);
+      this.expirySweepTimer = undefined;
+    }
+  }
+
+  private ensureExpirySweep(): void {
+    if (this.expirySweepTimer) return;
+    this.expirySweepTimer = setInterval(() => {
+      if (this.pruneExpiredAnnotations()) {
+        this.emit(false);
+      }
+      if (!this.annotations.some((a) => a.expiresAt !== undefined)) {
+        this.stopExpirySweep();
+      }
+    }, 1000);
+  }
+
+  private pruneExpiredAnnotations(): boolean {
+    const now = Date.now();
+    let changed = false;
+    const kept: OverlayAnnotation[] = [];
+    for (const a of this.annotations) {
+      if (a.expiresAt !== undefined && a.expiresAt <= now) {
+        this.clearExpiryTimer(a.id);
+        changed = true;
+      } else {
+        kept.push(a);
+      }
+    }
+    if (changed) {
+      this.annotations = kept;
+      if (this.annotations.length === 0) {
+        this.stopExpirySweep();
+        this.deps.onOverlayResetInteractive?.();
+      }
+    }
+    return changed;
+  }
+
   private scheduleExpiry(id: string, delayMs: number): void {
     this.clearExpiryTimer(id);
-    const ms = Math.max(500, Math.min(120_000, Math.round(delayMs)));
+    const ms = Math.max(250, Math.min(120_000, Math.round(delayMs)));
     const timer = setTimeout(() => {
       this.expiryTimers.delete(id);
       const before = this.annotations.length;
       this.annotations = this.annotations.filter((a) => a.id !== id);
       if (this.annotations.length !== before) {
-        if (this.annotations.length === 0) this.deps.onOverlayResetInteractive?.();
+        if (this.annotations.length === 0) {
+          this.stopExpirySweep();
+          this.deps.onOverlayResetInteractive?.();
+        }
         this.emit();
       }
     }, ms);
-    timer.unref?.();
     this.expiryTimers.set(id, timer);
+    this.ensureExpirySweep();
   }
 
   showSpeechOnScreen(rawText: string): void {
@@ -2514,6 +2812,7 @@ export class AgentLoop {
     for (const id of Array.from(this.expiryTimers.keys())) {
       this.clearExpiryTimer(id);
     }
+    this.stopExpirySweep();
     this.annotations = [];
     this.deps.onOverlayResetInteractive?.();
     this.emit();

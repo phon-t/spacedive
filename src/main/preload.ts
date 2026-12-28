@@ -66,6 +66,8 @@ const api: SpaceDiveAPI = {
   moveHudBy: (dx: number, dy: number, commit?: boolean) => ipcRenderer.invoke('sd:move-hud-by', dx, dy, commit),
   resetHudPosition: () => ipcRenderer.invoke('sd:reset-hud-position'),
   quitApp: () => ipcRenderer.invoke('sd:quit-app'),
+  reportRendererError: (source: string, message: string, stack?: string) =>
+    ipcRenderer.send('sd:renderer-error', { source, message, stack }),
 
   onSnapshot: (cb: (snapshot: SessionSnapshot) => void) => {
     const listener = (_: unknown, snap: SessionSnapshot) => cb(snap);

@@ -138,8 +138,9 @@ export class ActionExecutor {
     const profile = ACTION_SPEED_PROFILES[options.speed];
     const driver = await this.resolveDriver(options.driverMode, options.dryRun);
     const pointerMode: PointerMode = options.pointerMode ?? 'parked';
+    const isDragPath = action.type === 'drag_path' && Array.isArray(action.points) && action.points.length >= 2;
     const isPointerAction =
-      action.x !== undefined && action.y !== undefined && action.type !== 'wait';
+      isDragPath || (action.x !== undefined && action.y !== undefined && action.type !== 'wait');
     const threshold = Math.max(36, options.mouseTakeoverThresholdPx ?? 72);
 
     if (this.hideCursorTimer) {
@@ -158,11 +159,19 @@ export class ActionExecutor {
     const isSimulated = driver.name === 'mock-simulator';
 
     if (isPointerAction) {
-      const targetX = action.x!;
-      const targetY = action.y!;
-      const isDrag = action.type === 'drag';
-      const destX = isDrag ? (action.endX ?? targetX) : targetX;
-      const destY = isDrag ? (action.endY ?? targetY) : targetY;
+      const targetX = isDragPath ? action.points![0].x : action.x!;
+      const targetY = isDragPath ? action.points![0].y : action.y!;
+      const isDrag = action.type === 'drag' || isDragPath;
+      const destX = isDragPath
+        ? action.points![action.points!.length - 1].x
+        : isDrag
+          ? (action.endX ?? targetX)
+          : targetX;
+      const destY = isDragPath
+        ? action.points![action.points!.length - 1].y
+        : isDrag
+          ? (action.endY ?? targetY)
+          : targetY;
 
       // Non-blocking GPU cursor glide: emit target + transition duration directly to the overlay
       // instead of stalling execution in a JS sleep loop.
@@ -219,8 +228,16 @@ export class ActionExecutor {
     }
 
     if (isPointerAction) {
-      const finalX = action.type === 'drag' ? action.endX ?? action.x! : action.x!;
-      const finalY = action.type === 'drag' ? action.endY ?? action.y! : action.y!;
+      const finalX = isDragPath
+        ? action.points![action.points!.length - 1].x
+        : action.type === 'drag'
+          ? action.endX ?? action.x!
+          : action.x!;
+      const finalY = isDragPath
+        ? action.points![action.points!.length - 1].y
+        : action.type === 'drag'
+          ? action.endY ?? action.y!
+          : action.y!;
       this.lastX = finalX;
       this.lastY = finalY;
 
@@ -228,7 +245,7 @@ export class ActionExecutor {
         const actualCursor = this.hooks.getPhysicalCursor?.();
         this.lastPlacedPx = actualCursor ?? normToDisplayPx(finalX, finalY, display);
         this.lastPlacedAt = Date.now();
-        this.lastGraceMs = action.type === 'drag' ? 900 : 450;
+        this.lastGraceMs = action.type === 'drag' || isDragPath ? 900 : 450;
         this.driftStrikeCount = 0;
       }
 

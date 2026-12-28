@@ -37,6 +37,8 @@ export interface AgentTurnResponse {
   toolCalls: ToolCall[];
   rawAssistant?: unknown;
   usage?: TokenUsage;
+  /** True when the provider stopped at max output tokens before emitting a complete action. */
+  truncated?: boolean;
 }
 
 export interface TurnCostResult {

@@ -29,6 +29,14 @@ function OverlayApp() {
   );
 }
 
+window.addEventListener('error', (e) => {
+  window.spacedive?.reportRendererError?.('overlay', e.message || String(e.error), e.error?.stack);
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const err = e.reason instanceof Error ? e.reason : new Error(String(e.reason));
+  window.spacedive?.reportRendererError?.('overlay:rejection', err.message, err.stack);
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <OverlayApp />

@@ -123,6 +123,39 @@ export class MacOSInputDriver implements InputDriver {
         `, opts.signal);
         break;
       }
+      case 'drag_path': {
+        const pts = (action.points ?? []).slice(0, 48).map((pt) => normToDisplayPx(pt.x, pt.y, display));
+        if (pts.length < 2) break;
+        const stepsPerSeg = Math.max(6, Math.min(28, Math.floor(140 / (pts.length - 1))));
+        const totalSteps = (pts.length - 1) * stepsPerSeg;
+        const stepDelaySec = Math.max(0.002, Math.min(0.012, Math.max(160, opts.dragDurationMs * 1.4) / totalSteps / 1000));
+        const ptsJson = JSON.stringify(pts);
+        await this.runJxa(`
+          ObjC.import('ApplicationServices');
+          ${saveOrig}
+          const pts = ${ptsJson};
+          const p0 = $.CGPointMake(pts[0].x, pts[0].y);
+          const pLast = $.CGPointMake(pts[pts.length - 1].x, pts[pts.length - 1].y);
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, p0, $.kCGMouseButtonLeft));
+          delay(0.012);
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p0, $.kCGMouseButtonLeft));
+          delay(0.012);
+          try {
+            for (let s = 0; s < pts.length - 1; s++) {
+              const a = pts[s], b = pts[s + 1];
+              for (let i = 1; i <= ${stepsPerSeg}; i++) {
+                const p = $.CGPointMake(a.x + (b.x - a.x) * i / ${stepsPerSeg}, a.y + (b.y - a.y) * i / ${stepsPerSeg});
+                $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDragged, p, $.kCGMouseButtonLeft));
+                delay(${stepDelaySec});
+              }
+            }
+          } finally {
+            $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pLast, $.kCGMouseButtonLeft));
+            ${restoreOrig}
+          }
+        `, opts.signal);
+        break;
+      }
       case 'scroll': {
         const { x, y } = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const rawDy = -(action.dy ?? 0);

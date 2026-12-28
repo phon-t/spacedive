@@ -132,7 +132,7 @@ export class AnthropicAdapter implements TurnModelAdapter {
           cache_control: { type: 'ephemeral' },
         },
       ],
-      max_tokens: Math.max(req.modelSpeed === 'fastest' ? 640 : 1024, speedProfile.maxTokens),
+      max_tokens: Math.max(req.modelSpeed === 'fastest' ? 2048 : 4096, speedProfile.maxTokens),
       temperature: 0,
       messages,
     };
@@ -183,17 +183,15 @@ export class AnthropicAdapter implements TurnModelAdapter {
         }
       }
 
-      let text = textParts.join('\n').trim();
-      if (!text && toolCalls.length === 0 && data.stop_reason === 'max_tokens') {
-        text = 'Response hit token limit before finishing. Try again or use Default speed.';
-      }
+      const text = textParts.join('\n').trim();
+      const truncated = data.stop_reason === 'max_tokens' && toolCalls.length === 0;
 
       const usage =
         typeof data.usage?.input_tokens === 'number' && typeof data.usage?.output_tokens === 'number'
           ? { inputTokens: data.usage.input_tokens, outputTokens: data.usage.output_tokens }
           : undefined;
 
-      return { text, toolCalls, rawAssistant: data.content, usage };
+      return { text, toolCalls, rawAssistant: data.content, usage, truncated };
     } finally {
       timeout.cleanup();
     }

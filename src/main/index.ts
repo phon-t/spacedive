@@ -14,7 +14,7 @@ import type {
 import { AgentLoop } from './agent/loop';
 import { SpaceDiveStore } from './agent/store';
 import { captureScreenFrame, captureZoomRegion, listDisplays, resolveDisplay } from './capture';
-import { attachProcessCrashHandlers, CrashLogger } from './crash-logger';
+import { attachProcessCrashHandlers, CrashLogger, createWindowRecoveryTracker } from './crash-logger';
 import { DoubleEscapeDetector, HotkeyManager } from './hotkeys';
 import { ActionExecutor } from './input/executor';
 import { checkPermissions, openSystemPermissionSettings } from './permissions';
@@ -289,21 +289,80 @@ if (!singleLock) {
       });
     };
 
-    let hudReloadCount = 0;
-    let overlayReloadCount = 0;
+    const recoveryTracker = createWindowRecoveryTracker(3);
+    let recoveringHud = false;
 
-    const attachCrashRecovery = (win: BrowserWindow, label: 'hud' | 'overlay') => {
+    const attachCrashRecovery = (win: BrowserWindow, label: 'hud' | 'overlay' | 'settings') => {
       win.webContents.on('render-process-gone', (_ev, details) => {
-        crashLogger.log('ERROR', `render-process-gone:${label}`, details);
+        crashLogger.log('ERROR', `render-process-gone:${label}`, {
+          reason: details.reason,
+          exitCode: details.exitCode,
+        });
         if (isQuitting || details.reason === 'clean-exit') return;
-        const count = label === 'hud' ? ++hudReloadCount : ++overlayReloadCount;
-        if (count <= 3 && alive(win)) {
-          crashLogger.log('INFO', `auto-reload:${label}`, { attempt: count });
-          win.webContents.reload();
+        const attempt = recoveryTracker.record(label);
+        if (!attempt.allowed) {
+          crashLogger.log('ERROR', `recovery-circuit-open:${label}`, { countInWindow: attempt.countInWindow });
+          return;
         }
+        crashLogger.log('INFO', `auto-recover:${label}`, { attempt: attempt.countInWindow });
+        if (label === 'hud') {
+          recoveringHud = true;
+          setTimeout(() => {
+            try {
+              if (alive(win)) {
+                win.webContents.reloadIgnoringCache();
+              } else if (!isQuitting) {
+                const recreated = ensureHud();
+                recreated.show();
+              }
+            } finally {
+              recoveringHud = false;
+            }
+          }, 250);
+        } else if (label === 'overlay') {
+          setTimeout(() => {
+            if (isQuitting) return;
+            if (alive(win)) {
+              win.webContents.reloadIgnoringCache();
+            } else {
+              const cur = store.getSettings();
+              overlayWin = createOverlayWindow(cur.privacy.excludeOverlayFromCapture, cur.preferredDisplayId);
+              attachOverlayLifecycle(overlayWin);
+            }
+          }, 250);
+        } else if (alive(win)) {
+          win.webContents.reloadIgnoringCache();
+        }
+      });
+      win.webContents.on('did-fail-load', (_ev, errorCode, errorDescription, validatedURL) => {
+        crashLogger.log('ERROR', `did-fail-load:${label}`, { errorCode, errorDescription, validatedURL });
       });
       win.webContents.on('unresponsive', () => {
         crashLogger.log('WARN', `renderer-unresponsive:${label}`);
+      });
+      win.webContents.on('responsive', () => {
+        crashLogger.log('INFO', `renderer-responsive:${label}`);
+      });
+    };
+
+    const attachOverlayLifecycle = (win: BrowserWindow) => {
+      attachCrashRecovery(win, 'overlay');
+      win.on('closed', () => {
+        crashLogger.log(isQuitting ? 'INFO' : 'WARN', 'overlay-closed', { isQuitting });
+        overlayWin = null;
+        if (!isQuitting) {
+          const attempt = recoveryTracker.record('overlay-recreate');
+          if (attempt.allowed) {
+            crashLogger.log('INFO', 'overlay-auto-recreate', { attempt: attempt.countInWindow });
+            setTimeout(() => {
+              if (!isQuitting && !alive(overlayWin)) {
+                const cur = store.getSettings();
+                overlayWin = createOverlayWindow(cur.privacy.excludeOverlayFromCapture, cur.preferredDisplayId);
+                attachOverlayLifecycle(overlayWin);
+              }
+            }, 300);
+          }
+        }
       });
     };
 
@@ -313,8 +372,13 @@ if (!singleLock) {
       win.on('show', () => refreshTrayMenu());
       win.on('hide', () => refreshTrayMenu());
       win.on('closed', () => {
-        crashLogger.log(isQuitting ? 'INFO' : 'WARN', 'hud-closed', { isQuitting });
+        crashLogger.log(isQuitting ? 'INFO' : 'WARN', 'hud-closed', { isQuitting, recoveringHud });
         hudWin = null;
+        if (recoveringHud && !isQuitting) {
+          const recreated = ensureHud();
+          recreated.show();
+          return;
+        }
         // Closing the main SpaceDive window (Alt+F4 / taskbar Close) quits cleanly
         // so the invisible click-through overlay never lingers as a zombie process.
         if (!isQuitting) {
@@ -328,11 +392,7 @@ if (!singleLock) {
 
     const s = store.getSettings();
     overlayWin = createOverlayWindow(s.privacy.excludeOverlayFromCapture, s.preferredDisplayId);
-    attachCrashRecovery(overlayWin, 'overlay');
-    overlayWin.on('closed', () => {
-      crashLogger.log(isQuitting ? 'INFO' : 'WARN', 'overlay-closed', { isQuitting });
-      overlayWin = null;
-    });
+    attachOverlayLifecycle(overlayWin);
     hudWin = createHudWindow(s.privacy.excludeOverlayFromCapture, s.hudPosition);
 
     // Recreate the HUD if needed so tray/hotkey/second-instance never touch a destroyed window.
@@ -373,6 +433,7 @@ if (!singleLock) {
         return;
       }
       settingsWin = createSettingsWindow();
+      attachCrashRecovery(settingsWin, 'settings');
       settingsWin.on('closed', () => {
         settingsWin = null;
       });
@@ -627,6 +688,13 @@ if (!singleLock) {
         // Non-fatal on read-only profiles
       }
     });
+    ipcMain.on('sd:renderer-error', (_e, payload?: { source?: string; message?: string; stack?: string }) => {
+      crashLogger.log('ERROR', `renderer-error:${payload?.source ?? 'unknown'}`, {
+        message: payload?.message ?? 'Unknown renderer error',
+        stack: payload?.stack,
+      });
+    });
+
     ipcMain.handle('sd:quit-app', () => {
       crashLogger.log('INFO', 'quit-requested-ipc');
       isQuitting = true;

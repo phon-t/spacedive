@@ -61,7 +61,7 @@ describe('v0.3.0 Skydive-grade upgrades', () => {
   describe('Independent parked virtual cursor', () => {
     it('defaults to parked pointer mode and skips OS mouse moves on hover in parked mode', async () => {
       expect(DEFAULT_SETTINGS.cursorStyle?.pointerMode ?? 'parked').toBe('parked');
-      expect(DEFAULT_SETTINGS.hudAppearance?.emblem ?? 'orb').toBe('orb');
+      expect(DEFAULT_SETTINGS.hudAppearance?.emblem ?? 'mascot').toBe('mascot');
 
       const executed: Array<{ action: ComputerAction; pointerMode?: PointerMode }> = [];
       const mockNative: InputDriver = {

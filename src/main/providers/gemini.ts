@@ -103,8 +103,8 @@ export class GeminiAdapter implements TurnModelAdapter {
     const url = joinUrl(base, `/models/${encodeURIComponent(model)}:generateContent`);
     const generationConfig: Record<string, unknown> = {
       maxOutputTokens: req.modelSpeed === 'fastest'
-        ? Math.max(640, speedProfile.maxTokens)
-        : Math.max(1024, speedProfile.maxTokens),
+        ? Math.max(2048, speedProfile.maxTokens)
+        : Math.max(4096, speedProfile.maxTokens),
       temperature: 0.1,
     };
     if (/gemini-2\.5|gemini-2\./i.test(model) && req.modelSpeed === 'fastest') {
@@ -176,6 +176,7 @@ export class GeminiAdapter implements TurnModelAdapter {
       }
 
       let text = textParts.join('\n').trim();
+      const truncated = cand?.finishReason === 'MAX_TOKENS' && toolCalls.length === 0;
       if (!text && toolCalls.length === 0 && cand?.finishReason === 'MALFORMED_FUNCTION_CALL') {
         text = 'Gemini returned a malformed tool call. Please rephrase or retry.';
       }
@@ -189,7 +190,7 @@ export class GeminiAdapter implements TurnModelAdapter {
             }
           : undefined;
 
-      return { text, toolCalls, rawAssistant: parts, usage };
+      return { text, toolCalls, rawAssistant: parts, usage, truncated };
     } finally {
       timeout.cleanup();
     }

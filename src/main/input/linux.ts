@@ -198,6 +198,37 @@ export class LinuxInputDriver implements InputDriver {
         }
         break;
       }
+      case 'drag_path': {
+        const pts = (action.points ?? []).slice(0, 48).map((pt) => normToDisplayPx(pt.x, pt.y, display));
+        if (pts.length < 2) break;
+        const stepsPerSeg = Math.max(6, Math.min(24, Math.floor(120 / (pts.length - 1))));
+        const totalSteps = (pts.length - 1) * stepsPerSeg;
+        const stepSec = Math.max(0.003, Math.min(0.014, Math.max(160, opts.dragDurationMs * 1.4) / totalSteps / 1000)).toFixed(3);
+        const chain: string[] = [
+          'mousemove', '--sync', String(pts[0].x), String(pts[0].y),
+          'sleep', '0.025',
+          'mousedown', '1',
+          'sleep', '0.020',
+        ];
+        for (let s = 0; s < pts.length - 1; s++) {
+          const a = pts[s];
+          const b = pts[s + 1];
+          for (let i = 1; i <= stepsPerSeg; i++) {
+            const ix = Math.round(a.x + ((b.x - a.x) * i) / stepsPerSeg);
+            const iy = Math.round(a.y + ((b.y - a.y) * i) / stepsPerSeg);
+            chain.push('sleep', stepSec, 'mousemove', '--sync', String(ix), String(iy));
+          }
+        }
+        chain.push('sleep', '0.025', 'mouseup', '1');
+        try {
+          await this.run('xdotool', chain, opts.signal);
+        } finally {
+          if (opts.signal.aborted) {
+            await this.run('xdotool', ['mouseup', '1']).catch(() => undefined);
+          }
+        }
+        break;
+      }
       case 'scroll': {
         const raw = normToDisplayPx(action.x ?? 0.5, action.y ?? 0.5, display);
         const { x, y } = clampScrollPx(raw.x, raw.y, display);

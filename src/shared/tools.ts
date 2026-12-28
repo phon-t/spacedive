@@ -104,6 +104,31 @@ export const SPACEDIVE_TOOLS: ToolSchema[] = [
     },
   },
   {
+    name: 'drag_path',
+    description:
+      'Draw one continuous multi-point curve/stroke in a paint or canvas app (single mouse-down across all points, smooth interpolation, single mouse-up). Ideal for faces, hair, eyes, and curved lines in Paint/Krita/Excalidraw.',
+    category: 'computer',
+    parameters: {
+      type: 'object',
+      properties: {
+        points: {
+          type: 'array',
+          description: 'Ordered list of 2..48 {x, y} waypoints in 0..1000 screen coordinates.',
+          items: {
+            type: 'object',
+            properties: {
+              x: { type: 'number' },
+              y: { type: 'number' },
+            },
+            required: ['x', 'y'],
+          },
+        },
+        label: { type: 'string' },
+      },
+      required: ['points'],
+    },
+  },
+  {
     name: 'scroll',
     description: 'Scroll at (x, y) by dx/dy wheel steps (positive dy scrolls down).',
     category: 'computer',
@@ -703,6 +728,23 @@ export function parseComputerAction(call: ToolCall): ComputerAction | null {
         label: typeof a.label === 'string' ? a.label : undefined,
       };
     }
+    case 'drag_path': {
+      const rawPts = Array.isArray(a.points) ? a.points : [];
+      const points = rawPts
+        .filter((p): p is { x: unknown; y: unknown } => typeof p === 'object' && p !== null)
+        .slice(0, 48)
+        .map((p) => ({ x: norm1000ToUnit(p.x), y: norm1000ToUnit(p.y) }));
+      if (points.length < 2) return null;
+      return {
+        type: 'drag_path',
+        x: points[0].x,
+        y: points[0].y,
+        endX: points[points.length - 1].x,
+        endY: points[points.length - 1].y,
+        points,
+        label: typeof a.label === 'string' ? a.label : undefined,
+      };
+    }
     case 'scroll':
       return {
         type: 'scroll',
@@ -976,6 +1018,7 @@ export function parseCanvasElements(
   const groupId = typeof args.groupId === 'string' && args.groupId.trim() ? args.groupId.trim() : undefined;
   const replaceGroup = Boolean(args.replaceGroup);
   const clearFirst = Boolean(args.clearFirst);
+  const defaultPersistent = args.persistent === true || args.durationSec === 0;
   const defaultDurationSec =
     typeof args.durationSec === 'number' && Number.isFinite(args.durationSec) && args.durationSec > 0
       ? args.durationSec
@@ -998,11 +1041,18 @@ export function parseCanvasElements(
       typeof el.strokeWidth === 'number' && Number.isFinite(el.strokeWidth)
         ? Math.max(1, Math.min(14, el.strokeWidth))
         : defaults.strokeWidth;
+    const elPersistent = el.persistent === true || el.durationSec === 0 || (el.durationSec === undefined && defaultPersistent);
     const durSec =
-      typeof el.durationSec === 'number' && Number.isFinite(el.durationSec)
+      typeof el.durationSec === 'number' && Number.isFinite(el.durationSec) && el.durationSec > 0
         ? el.durationSec
         : defaultDurationSec;
-    const expiresAt = durSec && durSec > 0 ? now + Math.min(120_000, Math.round(durSec * 1000)) : undefined;
+    const expiresAt = elPersistent
+      ? undefined
+      : durSec && durSec > 0
+        ? now + Math.min(120_000, Math.round(durSec * 1000))
+        : kind === 'badge'
+          ? undefined
+          : now + DEFAULT_ANNOTATION_DURATION_MS;
     const label = typeof el.label === 'string' ? el.label : undefined;
     const fill = typeof el.fill === 'string' ? el.fill : undefined;
     const fillOpacity =
@@ -1131,6 +1181,10 @@ export function summarizeToolCall(call: ToolCall): string {
       return `Move pointer${label}`;
     case 'drag':
       return `Drag${label} to (${Math.round(clampCoord1000(a.endX))}, ${Math.round(clampCoord1000(a.endY))})`;
+    case 'drag_path': {
+      const n = Array.isArray(a.points) ? a.points.length : 0;
+      return `Draw stroke${label} (${n} pts)`;
+    }
     case 'scroll':
       return `Scroll ${finiteNum(a.dy, 0) >= 0 ? 'down' : 'up'}`;
     case 'type_text': {

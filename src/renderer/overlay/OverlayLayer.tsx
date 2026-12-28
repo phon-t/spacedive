@@ -58,7 +58,25 @@ export function OverlayLayer({
   const hoveredSetRef = useRef<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [trail, setTrail] = useState<Array<{ id: number; x: number; y: number }>>([]);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const activeCursorStyle = cursorStyle ?? DEFAULT_SETTINGS.cursorStyle!;
+
+  // Client-side exact expiry clock so expired notes/marks always disappear on time.
+  useEffect(() => {
+    const now = Date.now();
+    setNowMs(now);
+    const nextExpiry = annotations.reduce<number | null>((soonest, a) => {
+      if (!a.expiresAt) return soonest;
+      if (a.expiresAt <= now) return soonest;
+      return soonest === null ? a.expiresAt : Math.min(soonest, a.expiresAt);
+    }, null);
+    if (nextExpiry === null) return;
+    const delay = Math.max(50, nextExpiry - now + 40);
+    const timer = window.setTimeout(() => setNowMs(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [annotations, nowMs]);
+
+  const visibleAnnotations = annotations.filter((a) => !a.expiresAt || a.expiresAt > nowMs);
 
   // Track exact 1:1 pixel dimensions so SVG circles, arrows, and Bezier ink strokes never stretch.
   useEffect(() => {
@@ -94,7 +112,7 @@ export function OverlayLayer({
 
   // Sync interactive click-through whenever hovered annotation or confirmation disappears.
   useEffect(() => {
-    const liveIds = new Set(annotations.map((a) => a.id));
+    const liveIds = new Set(visibleAnnotations.map((a) => a.id));
     if (pendingConfirmation) liveIds.add(`confirm_${pendingConfirmation.id}`);
     for (const id of Array.from(hoveredSetRef.current)) {
       if (!liveIds.has(id)) hoveredSetRef.current.delete(id);
@@ -103,7 +121,7 @@ export function OverlayLayer({
       setHoveredId(null);
       onHoverInteractive?.(false);
     }
-  }, [annotations, pendingConfirmation, onHoverInteractive]);
+  }, [visibleAnnotations, pendingConfirmation, onHoverInteractive]);
 
   const handleEnter = (id: string) => {
     hoveredSetRef.current.add(id);
@@ -169,7 +187,7 @@ export function OverlayLayer({
             </g>
           )}
 
-        {annotations.map((ann) => {
+        {visibleAnnotations.map((ann) => {
           const stroke = ann.color || '#f4f4f5';
           const sw = ann.strokeWidth || 2.5;
           const dash = ann.dashed ? `${Math.max(5, sw * 2.5)} ${Math.max(4, sw * 2)}` : undefined;
@@ -331,7 +349,7 @@ export function OverlayLayer({
       </svg>
 
       {/* Glassmorphic Labels, Scorecards, Spotlights, Vector Icons, Notes & Explicit Callouts */}
-      {annotations.map((ann) => {
+      {visibleAnnotations.map((ann) => {
         const isHovered = hoveredId === ann.id;
         const left = `${Math.max(0, Math.min(100, ann.x * 100))}%`;
         const top = `${Math.max(0, Math.min(100, ann.y * 100))}%`;
@@ -607,7 +625,7 @@ export function OverlayLayer({
                 <span className="sd-confirm-pop-title">{pendingConfirmation.summary}</span>
               </div>
               <div className="sd-confirm-pop-foot">
-                <span className="sd-confirm-pop-hint">Click or say &ldquo;go ahead&rdquo;</span>
+                <span className="sd-confirm-pop-hint">Say/type &ldquo;allow&rdquo;, &ldquo;allow task&rdquo;, or &ldquo;deny&rdquo;</span>
                 <div className="sd-confirm-pop-btns">
                   <button
                     type="button"
@@ -617,12 +635,22 @@ export function OverlayLayer({
                     <Check size={11} strokeWidth={2.5} />
                     <span>Allow</span>
                   </button>
+                  {pendingConfirmation.risk.category && (
+                    <button
+                      type="button"
+                      className="sd-pop-deny"
+                      onClick={() => onResolveConfirmation(pendingConfirmation.id, 'approve_session')}
+                      title="Allow this category for the rest of this task"
+                    >
+                      Allow task
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="sd-pop-deny"
                     onClick={() => onResolveConfirmation(pendingConfirmation.id, 'deny')}
                   >
-                    Cancel
+                    Deny
                   </button>
                 </div>
               </div>

@@ -47,4 +47,52 @@ export function attachProcessCrashHandlers(logger: CrashLogger): void {
     logger.log('ERROR', 'unhandledRejection', reason);
     console.error('[SpaceDive crash-logger] unhandledRejection:', reason);
   });
+
+  process.on('exit', (code) => {
+    logger.log(code === 0 ? 'INFO' : 'WARN', `process.exit(code=${code})`);
+  });
+
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(sig, () => {
+      logger.log('INFO', `signal:${sig}`);
+    });
+  }
 }
+
+export interface WindowRecoveryTracker {
+  canRecover(name: string, now?: number): boolean;
+  recordRecovery(name: string, now?: number): number;
+  record(name: string, now?: number): { allowed: boolean; countInWindow: number };
+}
+
+/**
+ * Circuit breaker allowing up to 3 automatic window recoveries per 60s
+ * so crashed HUD/Overlay renderers revive seamlessly without infinite crash loops.
+ */
+export function createWindowRecoveryTracker(maxPerMinute = 3): WindowRecoveryTracker {
+  const history = new Map<string, number[]>();
+  return {
+    canRecover(name: string, now = Date.now()): boolean {
+      const list = (history.get(name) ?? []).filter((t) => now - t < 60_000);
+      history.set(name, list);
+      return list.length < maxPerMinute;
+    },
+    recordRecovery(name: string, now = Date.now()): number {
+      const list = (history.get(name) ?? []).filter((t) => now - t < 60_000);
+      list.push(now);
+      history.set(name, list);
+      return list.length;
+    },
+    record(name: string, now = Date.now()): { allowed: boolean; countInWindow: number } {
+      const list = (history.get(name) ?? []).filter((t) => now - t < 60_000);
+      if (list.length >= maxPerMinute) {
+        history.set(name, list);
+        return { allowed: false, countInWindow: list.length };
+      }
+      list.push(now);
+      history.set(name, list);
+      return { allowed: true, countInWindow: list.length };
+    },
+  };
+}
+

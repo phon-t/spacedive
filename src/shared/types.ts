@@ -338,6 +338,7 @@ export interface ComputerAction {
     | 'middle_click'
     | 'move_mouse'
     | 'drag'
+    | 'drag_path'
     | 'scroll'
     | 'type_text'
     | 'press_key'
@@ -349,6 +350,8 @@ export interface ComputerAction {
   y?: number;
   endX?: number;
   endY?: number;
+  /** Multi-point continuous stroke coordinates (normalized 0..1) for drag_path in paint apps. */
+  points?: Array<{ x: number; y: number }>;
   dx?: number;
   dy?: number;
   text?: string;
@@ -589,6 +592,7 @@ export interface SpaceDiveAPI {
   moveHudBy(dx: number, dy: number, commit?: boolean): Promise<void>;
   resetHudPosition(): Promise<void>;
   quitApp(): Promise<void>;
+  reportRendererError?(source: string, message: string, stack?: string): void;
 
   // Event subscriptions
   onSnapshot(cb: (snapshot: SessionSnapshot) => void): () => void;

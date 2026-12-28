@@ -182,7 +182,9 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
     const compat = getParamCompat(cacheKey);
     const useModernTokens = compat.preferCompletionTokens || usesModernCompletionTokens(this.profile.baseUrl, model);
     const reasoning = isReasoningModel(model);
-    const maxBudget = reasoning ? Math.max(1600, speedProfile.maxTokens * 2) : speedProfile.maxTokens;
+    const maxBudget = reasoning
+      ? Math.max(8192, speedProfile.maxTokens * 2)
+      : Math.max(4096, speedProfile.maxTokens);
 
     const body: Record<string, unknown> = {
       model,
@@ -336,16 +338,14 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         });
       }
 
-      if (!text.trim() && toolCalls.length === 0 && choice?.finish_reason === 'length') {
-        text = 'Response hit the output token limit before acting. Try Default model speed or retry.';
-      }
+      const truncated = choice?.finish_reason === 'length' && toolCalls.length === 0;
 
       const usage =
         typeof data.usage?.prompt_tokens === 'number' && typeof data.usage?.completion_tokens === 'number'
           ? { inputTokens: data.usage.prompt_tokens, outputTokens: data.usage.completion_tokens }
           : undefined;
 
-      return { text: text.trim(), toolCalls, rawAssistant: choiceMsg, usage };
+      return { text: text.trim(), toolCalls, rawAssistant: choiceMsg, usage, truncated };
     } finally {
       timeout.cleanup();
     }

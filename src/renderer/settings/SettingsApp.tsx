@@ -96,7 +96,7 @@ export function SettingsApp() {
   const [newKeyword, setNewKeyword] = useState('');
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
-  const [appVersion, setAppVersion] = useState<string>('0.1.13');
+  const [appVersion, setAppVersion] = useState<string>('0.2.2');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -327,15 +327,30 @@ export function SettingsApp() {
     );
   }
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: 'providers', label: 'Providers', icon: <KeyRound size={14} strokeWidth={1.75} /> },
-    { id: 'mascot', label: 'Mascot', icon: <Flame size={14} strokeWidth={1.75} /> },
-    { id: 'appearance', label: 'Appearance & Cursor', icon: <SlidersHorizontal size={14} strokeWidth={1.75} /> },
-    { id: 'workflows', label: 'Workflows', icon: <Command size={14} strokeWidth={1.75} /> },
-    { id: 'speed', label: 'Speed & Replies', icon: <Gauge size={14} strokeWidth={1.75} /> },
-    { id: 'safety', label: 'Safety', icon: <Shield size={14} strokeWidth={1.75} /> },
-    { id: 'instructions', label: 'Instructions', icon: <Brain size={14} strokeWidth={1.75} /> },
-    { id: 'privacy', label: 'Privacy', icon: <Lock size={14} strokeWidth={1.75} /> },
+  const navGroups: Array<{ heading: string; items: Array<{ id: TabId; label: string; icon: React.ReactNode }> }> = [
+    {
+      heading: 'General',
+      items: [
+        { id: 'providers', label: 'Models & Keys', icon: <KeyRound size={14} strokeWidth={1.75} /> },
+        { id: 'mascot', label: 'Fire Mascot', icon: <Flame size={14} strokeWidth={1.75} /> },
+        { id: 'appearance', label: 'HUD & Cursor', icon: <SlidersHorizontal size={14} strokeWidth={1.75} /> },
+      ],
+    },
+    {
+      heading: 'Behavior',
+      items: [
+        { id: 'speed', label: 'Speed & Replies', icon: <Gauge size={14} strokeWidth={1.75} /> },
+        { id: 'safety', label: 'Safety & Hotkeys', icon: <Shield size={14} strokeWidth={1.75} /> },
+        { id: 'instructions', label: 'Instructions', icon: <Brain size={14} strokeWidth={1.75} /> },
+        { id: 'workflows', label: 'Workflows', icon: <Command size={14} strokeWidth={1.75} /> },
+      ],
+    },
+    {
+      heading: 'System',
+      items: [
+        { id: 'privacy', label: 'Privacy & Updates', icon: <Lock size={14} strokeWidth={1.75} /> },
+      ],
+    },
   ];
 
   const keyBadge = (p: ProviderProfile) => {
@@ -350,26 +365,34 @@ export function SettingsApp() {
       <aside className="st-sidebar">
         <div className="st-brand">
           <div className="st-brand-mascot" aria-hidden="true">
-            {hudAppearance.emblem === 'mascot' ? (
+            {hudAppearance.emblem !== 'orb' ? (
               <FlameSkullCanvas config={mascot} variant="avatar" />
             ) : (
               <OpticalOrb state="idle" size={24} />
             )}
           </div>
-          <div className="st-brand-title">SpaceDive</div>
+          <div className="st-brand-meta">
+            <div className="st-brand-title">SpaceDive</div>
+            <div className="st-brand-sub">Desktop Agent</div>
+          </div>
         </div>
 
         <nav className="st-nav" aria-label="Settings sections">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`st-nav-btn ${tab === item.id ? 'active' : ''}`}
-              onClick={() => setTab(item.id)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
+          {navGroups.map((group) => (
+            <div key={group.heading} className="st-nav-group">
+              <div className="st-nav-heading">{group.heading}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`st-nav-btn ${tab === item.id ? 'active' : ''}`}
+                  onClick={() => setTab(item.id)}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -383,7 +406,7 @@ export function SettingsApp() {
             <span>Setup wizard</span>
           </button>
           <div className="st-sidebar-foot">
-            <span className="st-license-badge">MIT · v0.3</span>
+            <span className="st-license-badge mono">MIT · v{appVersion}</span>
             {saveError ? (
               <span className="st-toast error" role="alert">Save failed</span>
             ) : (
@@ -977,13 +1000,13 @@ export function SettingsApp() {
                   <span>Floating Emblem</span>
                   <div className="st-seg-group cols-2" style={{ maxWidth: 360 }}>
                     {([
-                      ['orb', 'Optical Orb (Minimal)'],
-                      ['mascot', 'Flame Mascot (Custom)'],
+                      ['mascot', 'Fire Mascot (Default)'],
+                      ['orb', 'Optical Orb'],
                     ] as Array<[HudEmblem, string]>).map(([val, label]) => (
                       <button
                         key={val}
                         type="button"
-                        className={(hudAppearance.emblem ?? 'orb') === val ? 'active' : ''}
+                        className={(hudAppearance.emblem ?? 'mascot') === val ? 'active' : ''}
                         onClick={() => patchHud({ emblem: val })}
                       >
                         {label}
@@ -1362,6 +1385,24 @@ export function SettingsApp() {
                         safety: {
                           ...settings.safety,
                           confirmTimeoutSec: Math.max(0, Number(e.target.value) || 0),
+                        },
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="st-field">
+                  <span>Session reminder (min, 0 = off)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={settings.usage.maxSessionMinutes}
+                    onChange={(e) =>
+                      void commit({
+                        usage: {
+                          ...settings.usage,
+                          maxSessionMinutes: Math.max(0, Number(e.target.value) || 0),
                         },
                       })
                     }

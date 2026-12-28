@@ -48,6 +48,8 @@ export interface HudStepPillProps {
   snap: SessionSnapshot;
   escNotice?: boolean;
   isBusy?: boolean;
+  expanded?: boolean;
+  onExpand?: () => void;
   onStop: () => void;
   onExtendSteps: () => void;
   onResume: () => void;
@@ -57,14 +59,16 @@ export interface HudStepPillProps {
 }
 
 /**
- * Live status & action whisper pill below the floating command capsule.
- * Exported so UI tests can verify Resume (after Safety Deny / Takeover)
- * and single-Retry (after no-mic voice failure) rendering deterministically.
+ * Ultra-minimal Skydive-style live whisper stream directly below the Fire Mascot.
+ * Shows only the crisp live status text + Stop (when active) + Expand (plus
+ * contextual Resume after Deny/Takeover or single Retry after mic failure).
  */
 export function HudStepPill({
   snap,
   escNotice = false,
   isBusy = false,
+  expanded = false,
+  onExpand,
   onStop,
   onExtendSteps,
   onResume,
@@ -72,26 +76,23 @@ export function HudStepPill({
   onRetryVoice,
   onOpenSettings,
 }: HudStepPillProps) {
+  const isListening = snap.state === 'listening' && !snap.muted;
+  const whisperText = escNotice
+    ? 'Stopped'
+    : snap.queuedPrompt
+      ? snap.queuedPrompt
+      : snap.statusLine || (isListening ? 'Listening…' : 'Ready');
+
   return (
     <div className={`sd-step-pill state-${snap.state}`} role="status" aria-live="polite">
-      <span className={`sd-step-dot state-${snap.state}`} aria-hidden="true" />
-      <span className="sd-step-text">
-        {escNotice
-          ? 'Stopped (Esc × 2)'
-          : snap.queuedPrompt
-            ? `Queued: ${snap.queuedPrompt}`
-            : snap.statusLine}
-      </span>
-      {snap.lastLatencyMs !== undefined && snap.lastLatencyMs > 0 && !snap.lastError && (
-        <span className="mono sd-step-ms">{snap.lastLatencyMs}ms</span>
-      )}
-      {isBusy && (
+      <span className="sd-step-text">{whisperText}</span>
+      {(isBusy || isListening) && (
         <button
           type="button"
           className="sd-step-stop"
           onClick={onStop}
           title="Stop (Esc × 2)"
-          aria-label="Stop running step"
+          aria-label="Stop"
         >
           <Square size={7.5} fill="currentColor" />
         </button>
@@ -119,6 +120,17 @@ export function HudStepPill({
           Settings
         </button>
       ) : null}
+      {onExpand && (
+        <button
+          type="button"
+          className="sd-step-expand"
+          onClick={onExpand}
+          title={expanded ? 'Collapse' : 'Expand & Settings'}
+          aria-label={expanded ? 'Collapse panel' : 'Expand controls and settings'}
+        >
+          {expanded ? <ChevronUp size={12} strokeWidth={2} /> : <ChevronDown size={12} strokeWidth={2} />}
+        </button>
+      )}
     </div>
   );
 }
@@ -567,15 +579,17 @@ export function HudApp() {
     Boolean(snap.taskCapReached) ||
     Boolean(snap.canResume) ||
     Boolean(snap.voiceError) ||
-    Boolean(snap.queuedPrompt) ||
-    isListening;
+    Boolean(snap.queuedPrompt);
 
+  // In Skydive resting mode (!barOpen), ALWAYS show the clean whisper pill below the Fire Mascot
+  // with live text + Stop (when active) + Expand. Hide when expanded drawer or confirmation is open.
   const showStepBelow =
     !snap.pendingConfirmation &&
     slashSuggestions.length === 0 &&
     (Boolean(snap.canResume) ||
       Boolean(snap.voiceError) ||
       Boolean(snap.taskCapReached) ||
+      !barOpen ||
       (!expanded && (isBusy || isListening || (snap.statusLine !== 'Ready' && Boolean(snap.statusLine)))));
 
   const startHudDrag = (e: React.PointerEvent, allowOnInteractive = false) => {
@@ -701,7 +715,14 @@ export function HudApp() {
     );
   }
 
-  const useMascotEmblem = hudAppearance.emblem === 'mascot';
+  const useMascotEmblem = hudAppearance.emblem !== 'orb';
+  const toggleExpanded = () =>
+    setExpanded((v) => {
+      const next = !v;
+      void spaceDive.setHudExpanded(next);
+      void spaceDive.updateSettings({ hudExpanded: next });
+      return next;
+    });
 
   const shellContent = (
     <div
@@ -715,7 +736,7 @@ export function HudApp() {
       onMouseLeave={handleShellLeave}
     >
       {!barOpen ? (
-        /* Refined Skydive-inspired resting Spatial Optical Orb (or optional Flame Mascot) */
+        /* Skydive-minimal floating Fire Mascot (or optional Optical Orb) — zero blinking dots */
         <button
           type="button"
           className={`sd-logo-dock ${useMascotEmblem ? `sd-mascot-dock ${mascot.flameOff ? 'core-only' : ''}` : 'sd-orb-dock'} state-${snap.state}`}
@@ -729,8 +750,8 @@ export function HudApp() {
             setTimeout(() => inputRef.current?.focus(), 40);
           }}
           onFocus={() => setHovered(true)}
-          title={`SpaceDive — ${snap.statusLine} (drag to move · hover to type · Ctrl/Cmd+Shift+H to hide)`}
-          aria-label="SpaceDive — drag to move, hover or click to open command bar"
+          title={`SpaceDive — ${snap.statusLine} (drag to move · click to type)`}
+          aria-label="SpaceDive — drag to move, click to type"
         >
           {useMascotEmblem ? (
             <span className="sd-mascot-badge-inner" aria-hidden="true">
@@ -739,10 +760,9 @@ export function HudApp() {
           ) : (
             <OpticalOrb state={snap.state} size={28} micLevel={micLevel} />
           )}
-          {isBusy && <span className="sd-logo-live-dot" aria-hidden="true" />}
         </button>
       ) : (
-        /* Precision floating command capsule — drag from orb or bar surface */
+        /* Ultra-minimal floating command capsule — Mascot + prompt + Stop + Expand only */
         <div className="sd-hud-bar" onPointerDown={(e) => startHudDrag(e, false)}>
           <div
             className={`sd-orb-handle ${useMascotEmblem ? 'sd-mascot-handle' : ''} state-${snap.state}`}
@@ -782,9 +802,9 @@ export function HudApp() {
               </span>
               <span className="sd-voice-status">
                 {escNotice
-                  ? 'Stopped (Esc × 2)'
+                  ? 'Stopped'
                   : voiceTranscribing
-                    ? 'Transcribing speech…'
+                    ? 'Listening…'
                     : vadSpeaking
                       ? 'Hearing you…'
                       : snap.statusLine}
@@ -803,10 +823,12 @@ export function HudApp() {
                 onBlur={() => setInputFocused(false)}
                 placeholder={
                   escNotice
-                    ? 'Stopped (Esc × 2)'
-                    : isBusy
-                      ? 'Steer or redirect…'
-                      : 'Ask SpaceDive…'
+                    ? 'Stopped'
+                    : snap.pendingConfirmation
+                      ? 'Type allow, allow this task, or deny…'
+                      : isBusy
+                        ? 'Steer or redirect…'
+                        : 'Ask SpaceDive…'
                 }
                 autoComplete="off"
                 aria-label="Instruction for SpaceDive"
@@ -834,43 +856,10 @@ export function HudApp() {
 
             <button
               type="button"
-              className={`sd-icon-btn ${isListening ? 'mic-live' : ''}`}
-              onClick={() => void handleVoiceToggle()}
-              title={
-                isListening
-                  ? 'Mute voice input'
-                  : snap.isRealtime
-                    ? 'Start live voice control'
-                    : 'Speak a command (auto-transcribes)'
-              }
-              aria-label={isListening ? 'Mute microphone' : 'Start voice input'}
-            >
-              {isListening ? <Mic size={13} strokeWidth={1.75} /> : <MicOff size={13} strokeWidth={1.75} />}
-            </button>
-
-            <button
-              type="button"
               className="sd-icon-btn"
-              onClick={() => void spaceDive.openSettings()}
-              title="Settings (Ctrl/Cmd + ,)"
-              aria-label="Open Settings"
-            >
-              <Settings size={13} strokeWidth={1.75} />
-            </button>
-
-            <button
-              type="button"
-              className="sd-icon-btn"
-              onClick={() =>
-                setExpanded((v) => {
-                  const next = !v;
-                  void spaceDive.setHudExpanded(next);
-                  void spaceDive.updateSettings({ hudExpanded: next });
-                  return next;
-                })
-              }
-              title={expanded ? 'Collapse bar' : 'Expand controls, session & macros'}
-              aria-label={expanded ? 'Collapse panel' : 'Expand session panel'}
+              onClick={toggleExpanded}
+              title={expanded ? 'Collapse' : 'Expand & Settings'}
+              aria-label={expanded ? 'Collapse panel' : 'Expand controls and settings'}
             >
               {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
             </button>
@@ -907,8 +896,9 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Safety Review Gate (restrained single-strip, ALWAYS visible even when collapsed!) */}
-      {snap.pendingConfirmation && (
+      {/* Safety Review Gate — concise single-card confirmation (say/type allow, allow this task, or deny) */}
+      {snap.pendingConfirmation &&
+        (isElectronEnv || snap.pendingConfirmation.x === undefined || snap.pendingConfirmation.y === undefined) && (
         <div className="sd-confirm-card" role="alertdialog" aria-label="Action review required">
           <div className="sd-confirm-body">
             <span className="sd-confirm-dot" aria-hidden="true" />
@@ -921,9 +911,9 @@ export function HudApp() {
                   </span>
                 )}
               </p>
-              {snap.pendingConfirmation.risk.reason && (
-                <p className="sd-confirm-reason">{snap.pendingConfirmation.risk.reason}</p>
-              )}
+              <p className="sd-confirm-reason">
+                Say or type &ldquo;allow&rdquo;, &ldquo;allow this task&rdquo;, or &ldquo;deny&rdquo;
+              </p>
             </div>
           </div>
           <div className="sd-confirm-actions">
@@ -934,7 +924,7 @@ export function HudApp() {
                 void spaceDive.resolveConfirmation(snap.pendingConfirmation!.id, 'approve')
               }
             >
-              Allow once
+              Allow
             </button>
             <button
               type="button"
@@ -962,22 +952,24 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Loud warning if active provider has vision disabled */}
-      {snap.visionEnabled === false && barOpen && (
+      {/* Loud warning if active provider has vision disabled (only when expanded so resting HUD stays spotless) */}
+      {snap.visionEnabled === false && expanded && (
         <div className="sd-compact-status state-warn" role="alert">
           <span>Vision is off — SpaceDive cannot see your screen</span>
           <button type="button" onClick={() => void spaceDive.openSettings()}>
-            Enable in Settings
+            Settings
           </button>
         </div>
       )}
 
-      {/* Skydive-style live step whisper directly below the floating pill */}
+      {/* Skydive-style minimal live whisper stream directly below the Fire Mascot */}
       {showStepBelow && (
         <HudStepPill
           snap={snap}
           escNotice={escNotice}
           isBusy={isBusy}
+          expanded={expanded}
+          onExpand={!barOpen ? toggleExpanded : undefined}
           onStop={() => void handleStop()}
           onExtendSteps={() => void spaceDive.extendTaskSteps(25)}
           onResume={() => void spaceDive.resumeSession()}
@@ -987,8 +979,8 @@ export function HudApp() {
         />
       )}
 
-      {/* One-click update banner when a newer SpaceDive release is available */}
-      {updateInfo?.status === 'available' && barOpen && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
+      {/* One-click update notice only inside expanded state so resting screen never shows nags */}
+      {updateInfo?.status === 'available' && expanded && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
         <div className="sd-compact-status" role="status">
           <span>Update v{updateInfo.latestVersion} available</span>
           <button
@@ -1000,14 +992,7 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Subtle indicator when dry-run / simulated cursor is active */}
-      {snap.dryRun && barOpen && !snap.pendingConfirmation && slashSuggestions.length === 0 && (
-        <div className="sd-compact-status">
-          <span>Dry-run mode — cursor &amp; clicks are simulated</span>
-        </div>
-      )}
-
-      {/* Progressive-Disclosure Drawer */}
+      {/* Progressive-Disclosure Drawer — Settings, Act/Guide, Parked/System, Mic & Session */}
       {expanded && (
         <div className="sd-drawer">
           <div className="sd-drawer-mode-bar">
@@ -1071,6 +1056,19 @@ export function HudApp() {
             <div className="sd-mode-tools">
               <button
                 type="button"
+                className={`sd-icon-btn sm ${isListening ? 'mic-live' : ''}`}
+                onClick={() => void handleVoiceToggle()}
+                title={snap.muted ? 'Unmute microphone' : 'Toggle voice input'}
+                aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
+              >
+                {snap.inputMode === 'voice' && !snap.muted ? (
+                  <Mic size={13} strokeWidth={1.75} />
+                ) : (
+                  <MicOff size={13} strokeWidth={1.75} />
+                )}
+              </button>
+              <button
+                type="button"
                 className={`sd-icon-btn sm ${snap.replyMode === 'voice' ? 'reply-voice' : ''}`}
                 onClick={() =>
                   void spaceDive.setReplyMode(snap.replyMode === 'voice' ? 'text' : 'voice')
@@ -1092,16 +1090,13 @@ export function HudApp() {
               </button>
               <button
                 type="button"
-                className={`sd-icon-btn sm ${isListening ? 'mic-live' : ''}`}
-                onClick={() => void handleVoiceToggle()}
-                title={snap.muted ? 'Unmute microphone' : 'Toggle voice input'}
-                aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
+                className="sd-drawer-settings-btn"
+                onClick={() => void spaceDive.openSettings()}
+                title="Settings (Ctrl/Cmd + ,)"
+                aria-label="Open Settings"
               >
-                {snap.inputMode === 'voice' && !snap.muted ? (
-                  <Mic size={13} strokeWidth={1.75} />
-                ) : (
-                  <MicOff size={13} strokeWidth={1.75} />
-                )}
+                <Settings size={12} strokeWidth={1.85} />
+                <span>Settings</span>
               </button>
               {isElectronEnv && (
                 <>
@@ -1109,7 +1104,7 @@ export function HudApp() {
                     type="button"
                     className="sd-icon-btn sm"
                     onClick={() => void spaceDive.hideHud()}
-                    title="Hide chatbar (Ctrl/Cmd+Shift+H to toggle)"
+                    title="Hide (Ctrl/Cmd+Shift+H)"
                     aria-label="Hide SpaceDive"
                   >
                     <EyeOff size={12} strokeWidth={1.75} />

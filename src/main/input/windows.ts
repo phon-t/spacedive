@@ -102,6 +102,46 @@ public class SDInput {
       }
     }
   }
+
+  public static void DragPath(int[] xs, int[] ys, int totalMs, bool parkUser) {
+    if (xs == null || ys == null || xs.Length < 2 || xs.Length != ys.Length) return;
+    POINT orig;
+    bool hasOrig = parkUser && GetCursorPos(out orig);
+    int safeTotalMs = Math.Max(90, Math.Min(2600, totalMs));
+    SetCursorPos(xs[0], ys[0]);
+    Thread.Sleep(12);
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(10);
+    try {
+      int segs = xs.Length - 1;
+      int stepsPerSeg = Math.Max(6, Math.Min(32, 160 / segs));
+      int totalSteps = segs * stepsPerSeg;
+      var sw = System.Diagnostics.Stopwatch.StartNew();
+      int stepIdx = 0;
+      for (int s = 0; s < segs; s++) {
+        int x1 = xs[s], y1 = ys[s], x2 = xs[s + 1], y2 = ys[s + 1];
+        for (int i = 1; i <= stepsPerSeg; i++) {
+          stepIdx++;
+          int cx = x1 + (int)Math.Round((double)(x2 - x1) * i / stepsPerSeg);
+          int cy = y1 + (int)Math.Round((double)(y2 - y1) * i / stepsPerSeg);
+          SetCursorPos(cx, cy);
+          double targetMs = (double)safeTotalMs * stepIdx / totalSteps;
+          while (sw.Elapsed.TotalMilliseconds < targetMs) {
+            double rem = targetMs - sw.Elapsed.TotalMilliseconds;
+            if (rem >= 16) Thread.Sleep(1);
+            else Thread.SpinWait(120);
+          }
+        }
+      }
+      Thread.Sleep(12);
+    } finally {
+      mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+      if (hasOrig) {
+        Thread.Sleep(6);
+        SetCursorPos(orig.X, orig.Y);
+      }
+    }
+  }
 }
 "@ -ErrorAction SilentlyContinue
 [SDInput]::SetProcessDPIAware() | Out-Null
@@ -287,6 +327,18 @@ export class WindowsInputDriver implements InputDriver {
         const totalMs = Math.max(120, Math.min(900, Math.round(opts.dragDurationMs || 260)));
         await this.runPs(
           `[SDInput]::DragLine(${start.x}, ${start.y}, ${end.x}, ${end.y}, ${steps}, ${totalMs}, ${park})`,
+          opts.signal,
+        );
+        break;
+      }
+      case 'drag_path': {
+        const pts = (action.points ?? []).slice(0, 48).map((pt) => normToPhysicalPx(pt.x, pt.y, display));
+        if (pts.length < 2) break;
+        const xs = pts.map((p) => p.x).join(',');
+        const ys = pts.map((p) => p.y).join(',');
+        const totalMs = Math.max(160, Math.min(1800, Math.round((opts.dragDurationMs || 240) * Math.min(3.5, 1 + pts.length * 0.14))));
+        await this.runPs(
+          `[SDInput]::DragPath([int[]]@(${xs}), [int[]]@(${ys}), ${totalMs}, ${park})`,
           opts.signal,
         );
         break;

@@ -491,7 +491,7 @@ describe('SpaceDive v3 audit fixes & Benson-inspired upgrades', () => {
   });
 
   describe('8. README Download & Benson-inspired PrivacyShield + instant commands', () => {
-    it('restores README Download to Setup + portable current version (0.2.1) and documents parked mode', () => {
+    it('restores README Download to Setup + portable current version (0.1.15) and documents parked mode', () => {
       const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
       const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
       expect(readme).toContain(`SpaceDive-Setup-${pkg.version}.exe`);
