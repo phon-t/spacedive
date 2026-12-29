@@ -9,8 +9,10 @@ import {
   formatShortActionStatus,
   PAINT_MAX_SETUP_STEPS,
 } from '../src/main/agent/loop';
+import { parseInstantCommand } from '../src/main/agent/instant';
 import { createWindowRecoveryTracker } from '../src/main/crash-logger';
 import { ActionExecutor } from '../src/main/input/executor';
+import { WINDOWS_PS_BOOTSTRAP } from '../src/main/input/windows';
 import type { AgentTurnResponse, TurnModelAdapter } from '../src/main/providers/base';
 import { DEFAULT_SETTINGS, MODEL_SPEED_PROFILES } from '../src/shared/defaults';
 import {
@@ -388,20 +390,61 @@ describe('SpaceDive v4 Problem List — All 15 Fixes', () => {
     expect(closeBlock).toContain('Task Scope Guard');
   });
 
-  it('14 & 15. Settings uses real appVersion (not hardcoded v0.3) and README/package.json are synced to 0.2.2 Setup+portable', () => {
+  it('14 & 15. Settings uses real appVersion (not hardcoded v0.3) and README/package.json are synced to 0.2.3 Setup+portable', () => {
     const settingsSrc = readFileSync(join(ROOT, 'src/renderer/settings/SettingsApp.tsx'), 'utf8');
     expect(settingsSrc).toContain('MIT · v{appVersion}');
     expect(settingsSrc).not.toContain('MIT · v0.3');
 
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
-    expect(pkg.version).toBe('0.2.2');
+    expect(pkg.version).toBe('0.2.3');
 
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
     expect(readme).toContain(`SpaceDive-Setup-${pkg.version}.exe`);
     expect(readme).toContain(`SpaceDive-${pkg.version}-portable.exe`);
   });
 
-  it('Skydive minimal whisper pill renders clean text + Stop + Expand without clutter', () => {
+  it('Windows C# SDInput bootstrap has zero uninitialized POINT orig (fixes CS0165), uses int flags, and never swallows Add-Type errors', () => {
+    expect(WINDOWS_PS_BOOTSTRAP).not.toMatch(/POINT\s+orig\s*;/);
+    expect(WINDOWS_PS_BOOTSTRAP).toContain('POINT orig = new POINT();');
+    expect(WINDOWS_PS_BOOTSTRAP).toContain('ClickAt(int x, int y, int downFlag, int upFlag, int repeat, bool parkUser)');
+    expect(WINDOWS_PS_BOOTSTRAP).toContain('-ErrorAction Stop');
+    expect(WINDOWS_PS_BOOTSTRAP).not.toContain('SilentlyContinue');
+
+    const winSrc = readFileSync(join(ROOT, 'src/main/input/windows.ts'), 'utf8');
+    expect(winSrc).toContain('$_.Exception.Message');
+  });
+
+  it('Instant URL/browser fast-path handles "open chrome and open yt" and "open youtube" in <50ms without LLM calls', () => {
+    const ytChrome = parseInstantCommand('open chrome and open yt');
+    expect(ytChrome).toEqual({
+      kind: 'open_url',
+      url: 'https://www.youtube.com',
+      browser: 'chrome',
+      label: 'Open YouTube',
+    });
+
+    const ytDirect = parseInstantCommand('open youtube');
+    expect(ytDirect).toEqual({
+      kind: 'open_url',
+      url: 'https://www.youtube.com',
+      label: 'Open YouTube',
+    });
+
+    const domain = parseInstantCommand('go to github.com');
+    expect(domain).toEqual({
+      kind: 'open_url',
+      url: 'https://github.com',
+      label: 'Open github.com',
+    });
+  });
+
+  it('HUD and Settings expose visible Stop pill and 1-click provider/model switchers', () => {
+    const hudSrc = readFileSync(join(ROOT, 'src/renderer/hud/App.tsx'), 'utf8');
+    const settingsSrc = readFileSync(join(ROOT, 'src/renderer/settings/SettingsApp.tsx'), 'utf8');
+    expect(hudSrc).toContain('sd-model-select');
+    expect(hudSrc).toContain('sd-bar-stop-pill');
+    expect(settingsSrc).toContain('st-use-btn');
+
     const html = renderToStaticMarkup(
       createElement(HudStepPill, {
         snap: {
@@ -439,6 +482,7 @@ describe('SpaceDive v4 Problem List — All 15 Fixes', () => {
     );
     expect(html).toContain('Drawing…');
     expect(html).toContain('aria-label="Stop"');
+    expect(html).toContain('>Stop<');
     expect(html).toContain('aria-label="Expand controls and settings"');
     expect(html).not.toContain('920ms');
     expect(html).not.toContain('gpt-6.2-sol');

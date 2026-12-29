@@ -96,7 +96,7 @@ export function SettingsApp() {
   const [newKeyword, setNewKeyword] = useState('');
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
-  const [appVersion, setAppVersion] = useState<string>('0.2.2');
+  const [appVersion, setAppVersion] = useState<string>('0.2.3');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -458,13 +458,21 @@ export function SettingsApp() {
                   const isSelected = selectedProvider.id === p.id;
                   const kb = keyBadge(p);
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      className={`st-provider-row ${isSelected ? 'selected' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      className={`st-provider-row ${isSelected ? 'selected' : ''} ${isActive ? 'is-active' : ''}`}
                       onClick={() => {
                         setSelectedProviderId(p.id);
                         setShowKey(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedProviderId(p.id);
+                          setShowKey(false);
+                        }
                       }}
                     >
                       <div className="st-provider-row-top">
@@ -475,13 +483,29 @@ export function SettingsApp() {
                           />
                           <span className="st-provider-name">{p.name}</span>
                         </span>
-                        {isActive && <span className="st-active-tag">Active</span>}
+                        {isActive ? (
+                          <span className="st-active-tag">Active</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="st-use-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedProviderId(p.id);
+                              setShowKey(false);
+                              void commit({ activeProviderId: p.id }, 'Switched');
+                            }}
+                            title={`Switch active model to ${p.name}`}
+                          >
+                            Use
+                          </button>
+                        )}
                       </div>
                       <div className="st-provider-row-bot">
                         <span className="st-provider-meta mono">{p.model || 'Not set'}</span>
                         {kb && <span className="st-key-meta">{kb.text}</span>}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

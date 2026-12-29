@@ -174,12 +174,18 @@
   border-radius: 6px;
   background: var(--bg-input-box);
   border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .st-toast {
   font-size: 11px;
   color: var(--status-ok);
   font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .st-toast.error {
@@ -378,6 +384,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
+  cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
@@ -388,6 +395,30 @@
 .st-provider-row.selected {
   background: var(--bg-active);
   border-color: var(--border-subtle);
+}
+
+.st-use-btn {
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  flex-shrink: 0;
+  opacity: 0.85;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.st-provider-row:hover .st-use-btn,
+.st-provider-row.selected .st-use-btn {
+  opacity: 1;
+}
+
+.st-use-btn:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
 }
 
 .st-provider-row-top {

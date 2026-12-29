@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, HUD_WIDTH_PX } from '@shared/defaults';
 import { BUILTIN_MACROS } from '@shared/macros';
 import { filterSlashCommands } from '@shared/slash';
-import type { AccentPreset, ActionSpeed, HudAppearance, MascotConfig, SessionSnapshot, ThemeMode, UpdateCheckResult } from '@shared/types';
+import type { AccentPreset, ActionSpeed, HudAppearance, MascotConfig, ProviderProfile, SessionSnapshot, ThemeMode, UpdateCheckResult } from '@shared/types';
 import {
   Activity,
   ArrowUp,
@@ -12,7 +12,6 @@ import {
   Eraser,
   Eye,
   EyeOff,
-  Keyboard,
   MessageSquare,
   Mic,
   MicOff,
@@ -95,6 +94,7 @@ export function HudStepPill({
           aria-label="Stop"
         >
           <Square size={7.5} fill="currentColor" />
+          <span>Stop</span>
         </button>
       )}
       {snap.taskCapReached && (
@@ -156,6 +156,8 @@ export function HudApp() {
   const [accentPreset, setAccentPreset] = useState<AccentPreset>('monochrome');
   const [hudAppearance, setHudAppearance] = useState<HudAppearance>(DEFAULT_SETTINGS.hudAppearance!);
   const [mascot, setMascot] = useState<MascotConfig>(DEFAULT_SETTINGS.mascot!);
+  const [providers, setProviders] = useState<ProviderProfile[]>(DEFAULT_SETTINGS.providers);
+  const [activeProviderId, setActiveProviderId] = useState<string>(DEFAULT_SETTINGS.activeProviderId);
 
   const [studio, setStudio] = useState<StudioState>({
     exposure: 100,
@@ -209,11 +211,15 @@ export function HudApp() {
       accentPreset?: AccentPreset;
       hudAppearance?: HudAppearance;
       mascot?: MascotConfig;
+      providers?: ProviderProfile[];
+      activeProviderId?: string;
     }) => {
       setTheme(s.theme);
       setAccentPreset(s.accentPreset ?? 'monochrome');
       if (s.hudAppearance) setHudAppearance(s.hudAppearance);
       if (s.mascot) setMascot(s.mascot);
+      if (Array.isArray(s.providers)) setProviders(s.providers);
+      if (s.activeProviderId) setActiveProviderId(s.activeProviderId);
     };
     void spaceDive.getSnapshot().then(setSnap);
     void spaceDive.getSettings().then((s) => {
@@ -560,11 +566,13 @@ export function HudApp() {
   const timeline = snap.timeline ?? [];
 
   const hudWidth = HUD_WIDTH_PX[hudAppearance.width] ?? HUD_WIDTH_PX.slim;
-  const hudOpacity = Math.max(0.6, Math.min(0.98, hudAppearance.opacity ?? 0.88));
+  const rawOpacity = Math.max(0.6, Math.min(0.99, hudAppearance.opacity ?? 0.88));
+  // Keep crisp frosted readability over busy dark apps (Discord/IDEs) while still honoring user opacity slider.
+  const hudOpacity = Math.min(0.98, Math.max(0.76, rawOpacity + 0.08));
   const hudBgStyle =
     theme === 'light' || (theme === 'system' && typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches)
-      ? `rgba(252, 252, 251, ${hudOpacity})`
-      : `rgba(20, 20, 21, ${hudOpacity})`;
+      ? `rgba(255, 255, 255, ${hudOpacity})`
+      : `rgba(14, 14, 17, ${hudOpacity})`;
 
   const autoCollapse = hudAppearance.autoCollapse !== false;
   const barOpen =
@@ -845,12 +853,13 @@ export function HudApp() {
             {(isBusy || isListening) && (
               <button
                 type="button"
-                className="sd-icon-btn stop"
+                className="sd-bar-stop-pill"
                 onClick={() => void handleStop()}
                 title="Stop (Esc × 2)"
                 aria-label="Stop SpaceDive"
               >
-                <Square size={8.5} fill="currentColor" />
+                <Square size={7.5} fill="currentColor" />
+                <span>Stop</span>
               </button>
             )}
 
@@ -992,9 +1001,69 @@ export function HudApp() {
         </div>
       )}
 
-      {/* Progressive-Disclosure Drawer — Settings, Act/Guide, Parked/System, Mic & Session */}
+      {/* Progressive-Disclosure Drawer — 1-Click Model Switcher, Controls, Settings & Session */}
       {expanded && (
         <div className="sd-drawer">
+          <div className="sd-drawer-provider-bar">
+            <select
+              className="sd-model-select"
+              aria-label="Active AI provider"
+              value={activeProviderId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setActiveProviderId(nextId);
+                void spaceDive.updateSettings({ activeProviderId: nextId });
+              }}
+              title="Switch active AI provider & model instantly"
+            >
+              {providers.map((p) => {
+                const ready = Boolean(p.apiKey?.trim() || p.apiKeyFromEnv || /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(p.baseUrl));
+                const shortName = p.name.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+                const modelTag = p.model ? ` · ${p.model}` : '';
+                return (
+                  <option key={p.id} value={p.id}>
+                    {ready ? '● ' : '○ '}{shortName}{modelTag}
+                  </option>
+                );
+              })}
+            </select>
+
+            <div className="sd-drawer-top-actions">
+              <button
+                type="button"
+                className="sd-drawer-settings-btn"
+                onClick={() => void spaceDive.openSettings()}
+                title="Settings (Ctrl/Cmd + ,)"
+                aria-label="Open Settings"
+              >
+                <Settings size={11.5} strokeWidth={1.85} />
+                <span>Settings</span>
+              </button>
+              {isElectronEnv && (
+                <>
+                  <button
+                    type="button"
+                    className="sd-icon-btn sm"
+                    onClick={() => void spaceDive.hideHud()}
+                    title="Hide (Ctrl/Cmd+Shift+H)"
+                    aria-label="Hide SpaceDive"
+                  >
+                    <EyeOff size={12} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sd-icon-btn sm quit"
+                    onClick={() => void spaceDive.quitApp()}
+                    title="Quit SpaceDive"
+                    aria-label="Quit SpaceDive"
+                  >
+                    <Power size={12} strokeWidth={1.75} />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
           <div className="sd-drawer-mode-bar">
             <div className="sd-mode-seg" role="group" aria-label="Operation mode">
               <button
@@ -1058,7 +1127,7 @@ export function HudApp() {
                 type="button"
                 className={`sd-icon-btn sm ${isListening ? 'mic-live' : ''}`}
                 onClick={() => void handleVoiceToggle()}
-                title={snap.muted ? 'Unmute microphone' : 'Toggle voice input'}
+                title={snap.muted ? 'Start voice input' : 'Mute microphone'}
                 aria-label={snap.muted ? 'Unmute microphone' : 'Toggle voice mode'}
               >
                 {snap.inputMode === 'voice' && !snap.muted ? (
@@ -1075,8 +1144,8 @@ export function HudApp() {
                 }
                 title={
                   snap.replyMode === 'voice'
-                    ? 'Replies: Voice (click for Text-only)'
-                    : 'Replies: Text-only (click for Voice)'
+                    ? 'Spoken replies ON (click for silent)'
+                    : 'Silent text replies (click for voice)'
                 }
                 aria-label={
                   snap.replyMode === 'voice' ? 'Switch replies to text' : 'Switch replies to voice'
@@ -1088,38 +1157,26 @@ export function HudApp() {
                   <VolumeX size={13} strokeWidth={1.75} />
                 )}
               </button>
+              {snap.annotations.length > 0 && (
+                <button
+                  type="button"
+                  className="sd-icon-btn sm"
+                  onClick={() => void spaceDive.clearAnnotations()}
+                  title="Clear overlay marks"
+                  aria-label="Clear overlay marks"
+                >
+                  <Eraser size={12.5} strokeWidth={1.75} />
+                </button>
+              )}
               <button
                 type="button"
-                className="sd-drawer-settings-btn"
-                onClick={() => void spaceDive.openSettings()}
-                title="Settings (Ctrl/Cmd + ,)"
-                aria-label="Open Settings"
+                className="sd-icon-btn sm"
+                onClick={() => void spaceDive.newSession()}
+                title="New session"
+                aria-label="New session"
               >
-                <Settings size={12} strokeWidth={1.85} />
-                <span>Settings</span>
+                <RotateCcw size={12} strokeWidth={1.75} />
               </button>
-              {isElectronEnv && (
-                <>
-                  <button
-                    type="button"
-                    className="sd-icon-btn sm"
-                    onClick={() => void spaceDive.hideHud()}
-                    title="Hide (Ctrl/Cmd+Shift+H)"
-                    aria-label="Hide SpaceDive"
-                  >
-                    <EyeOff size={12} strokeWidth={1.75} />
-                  </button>
-                  <button
-                    type="button"
-                    className="sd-icon-btn sm quit"
-                    onClick={() => void spaceDive.quitApp()}
-                    title="Quit SpaceDive"
-                    aria-label="Quit SpaceDive"
-                  >
-                    <Power size={12} strokeWidth={1.75} />
-                  </button>
-                </>
-              )}
             </div>
           </div>
 
@@ -1262,26 +1319,9 @@ export function HudApp() {
             </div>
 
             <div className="sd-util-group">
-              {snap.annotations.length > 0 && (
-                <button
-                  type="button"
-                  className="sd-icon-btn sm"
-                  onClick={() => void spaceDive.clearAnnotations()}
-                  title="Clear overlay marks"
-                  aria-label="Clear overlay marks"
-                >
-                  <Eraser size={12} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="sd-icon-btn sm"
-                onClick={() => void spaceDive.newSession()}
-                title="New session (clear context & history)"
-                aria-label="New session"
-              >
-                <RotateCcw size={12} />
-              </button>
+              <span className="mono sd-meta-stats">
+                {snap.stepCount} steps
+              </span>
               <button
                 type="button"
                 className="sd-icon-btn sm"
@@ -1291,42 +1331,7 @@ export function HudApp() {
               >
                 <Download size={12} />
               </button>
-              <button
-                type="button"
-                className="sd-icon-btn sm"
-                onClick={() =>
-                  void spaceDive.setInputMode(snap.inputMode === 'voice' ? 'text' : 'voice')
-                }
-                title="Switch voice/text"
-                aria-label="Switch voice or text"
-              >
-                {snap.inputMode === 'voice' ? <Keyboard size={12} /> : <Mic size={12} />}
-              </button>
-              <button
-                type="button"
-                className="sd-icon-btn sm"
-                onClick={() => void spaceDive.openSettings()}
-                title="Settings"
-                aria-label="Open Settings"
-              >
-                <Settings size={12} />
-              </button>
             </div>
-          </div>
-
-          <div className="sd-meta-strip">
-            <span className="sd-provider-label">
-              {snap.activeProviderName.split(' ')[0]} · <span className="mono">{snap.activeModel}</span>
-            </span>
-            <span className="mono sd-meta-stats">
-              {snap.lastLatencyMs ?? 0}ms ·{' '}
-              {snap.costIsFree
-                ? '$0.00'
-                : snap.costKnown
-                  ? `$${(snap.estimatedCostUsd ?? 0).toFixed(4)}`
-                  : '—'}{' '}
-              · {snap.stepCount} steps
-            </span>
           </div>
         </div>
       )}

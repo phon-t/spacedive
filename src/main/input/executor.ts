@@ -66,6 +66,12 @@ export class ActionExecutor {
     this.driftStrikeCount = 0;
   }
 
+  warmUp(): void {
+    if ('warmUp' in this.nativeDriver && typeof this.nativeDriver.warmUp === 'function') {
+      (this.nativeDriver as { warmUp: () => void }).warmUp();
+    }
+  }
+
   dispose(): void {
     if (this.hideCursorTimer) {
       clearTimeout(this.hideCursorTimer);

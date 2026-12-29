@@ -803,9 +803,9 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emit();
     },
     setOverlayInteractive: async () => undefined,
-    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.2.2' }),
+    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.2.3' }),
     installUpdate: async () => ({ ok: false, message: 'Updates are available in the desktop app.' }),
-    getAppVersion: async () => '0.2.2',
+    getAppVersion: async () => '0.2.3',
     sendAudioChunk: async () => undefined,
     commitAudio: async () => undefined,
     transcribeUtterance: async () => ({ ok: false, error: 'Voice transcription requires the desktop app.' }),

@@ -21,9 +21,11 @@ function mapKeyToSendKeys(key: string): string {
   return map[lower] ?? escapeSendKeys(key);
 }
 
-const PS_BOOTSTRAP = `
-Add-Type -TypeDefinition @"
+export const WINDOWS_PS_BOOTSTRAP = `
+if (-not ('SDInput' -as [type])) {
+  Add-Type -TypeDefinition @"
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 public class SDInput {
@@ -35,16 +37,18 @@ public class SDInput {
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
-  public static void ClickAt(int x, int y, uint downFlag, uint upFlag, int repeat, bool parkUser) {
-    POINT orig;
+  public static void ClickAt(int x, int y, int downFlag, int upFlag, int repeat, bool parkUser) {
+    POINT orig = new POINT();
     bool hasOrig = parkUser && GetCursorPos(out orig);
+    uint dFlag = (uint)downFlag;
+    uint uFlag = (uint)upFlag;
     SetCursorPos(x, y);
     Thread.Sleep(6);
     try {
       for (int i = 0; i < repeat; i++) {
-        mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(dFlag, 0, 0, 0, UIntPtr.Zero);
         Thread.Sleep(8);
-        mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(uFlag, 0, 0, 0, UIntPtr.Zero);
         if (i < repeat - 1) Thread.Sleep(42);
       }
     } finally {
@@ -56,13 +60,13 @@ public class SDInput {
   }
 
   public static void ScrollAt(int x, int y, int dx, int dy, bool parkUser) {
-    POINT orig;
+    POINT orig = new POINT();
     bool hasOrig = parkUser && GetCursorPos(out orig);
     SetCursorPos(x, y);
     Thread.Sleep(4);
     try {
-      if (dy != 0) mouse_event(0x0800, 0, 0, dy, UIntPtr.Zero);
-      if (dx != 0) mouse_event(0x1000, 0, 0, dx, UIntPtr.Zero);
+      if (dy != 0) mouse_event(0x0800u, 0, 0, dy, UIntPtr.Zero);
+      if (dx != 0) mouse_event(0x1000u, 0, 0, dx, UIntPtr.Zero);
     } finally {
       if (hasOrig) {
         Thread.Sleep(4);
@@ -72,16 +76,16 @@ public class SDInput {
   }
 
   public static void DragLine(int x1, int y1, int x2, int y2, int steps, int totalMs, bool parkUser) {
-    POINT orig;
+    POINT orig = new POINT();
     bool hasOrig = parkUser && GetCursorPos(out orig);
     int safeSteps = Math.Max(24, Math.Min(240, steps));
     int safeTotalMs = Math.Max(60, Math.Min(1800, totalMs));
     SetCursorPos(x1, y1);
     Thread.Sleep(12);
-    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    mouse_event(0x0002u, 0, 0, 0, UIntPtr.Zero);
     Thread.Sleep(10);
     try {
-      var sw = System.Diagnostics.Stopwatch.StartNew();
+      Stopwatch sw = Stopwatch.StartNew();
       for (int i = 1; i <= safeSteps; i++) {
         int cx = x1 + (int)Math.Round((double)(x2 - x1) * i / safeSteps);
         int cy = y1 + (int)Math.Round((double)(y2 - y1) * i / safeSteps);
@@ -95,7 +99,7 @@ public class SDInput {
       }
       Thread.Sleep(12);
     } finally {
-      mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+      mouse_event(0x0004u, 0, 0, 0, UIntPtr.Zero);
       if (hasOrig) {
         Thread.Sleep(6);
         SetCursorPos(orig.X, orig.Y);
@@ -105,21 +109,24 @@ public class SDInput {
 
   public static void DragPath(int[] xs, int[] ys, int totalMs, bool parkUser) {
     if (xs == null || ys == null || xs.Length < 2 || xs.Length != ys.Length) return;
-    POINT orig;
+    POINT orig = new POINT();
     bool hasOrig = parkUser && GetCursorPos(out orig);
     int safeTotalMs = Math.Max(90, Math.Min(2600, totalMs));
     SetCursorPos(xs[0], ys[0]);
     Thread.Sleep(12);
-    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    mouse_event(0x0002u, 0, 0, 0, UIntPtr.Zero);
     Thread.Sleep(10);
     try {
       int segs = xs.Length - 1;
       int stepsPerSeg = Math.Max(6, Math.Min(32, 160 / segs));
       int totalSteps = segs * stepsPerSeg;
-      var sw = System.Diagnostics.Stopwatch.StartNew();
+      Stopwatch sw = Stopwatch.StartNew();
       int stepIdx = 0;
       for (int s = 0; s < segs; s++) {
-        int x1 = xs[s], y1 = ys[s], x2 = xs[s + 1], y2 = ys[s + 1];
+        int x1 = xs[s];
+        int y1 = ys[s];
+        int x2 = xs[s + 1];
+        int y2 = ys[s + 1];
         for (int i = 1; i <= stepsPerSeg; i++) {
           stepIdx++;
           int cx = x1 + (int)Math.Round((double)(x2 - x1) * i / stepsPerSeg);
@@ -135,7 +142,7 @@ public class SDInput {
       }
       Thread.Sleep(12);
     } finally {
-      mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+      mouse_event(0x0004u, 0, 0, 0, UIntPtr.Zero);
       if (hasOrig) {
         Thread.Sleep(6);
         SetCursorPos(orig.X, orig.Y);
@@ -143,7 +150,8 @@ public class SDInput {
     }
   }
 }
-"@ -ErrorAction SilentlyContinue
+"@ -ErrorAction Stop
+}
 [SDInput]::SetProcessDPIAware() | Out-Null
 Add-Type -AssemblyName System.Windows.Forms
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -161,6 +169,7 @@ export class WindowsInputDriver implements InputDriver {
   private worker: ChildProcessWithoutNullStreams | null = null;
   private workerReady = false;
   private stdoutBuf = '';
+  private stderrBuf = '';
   private queue: Promise<void> = Promise.resolve();
   private seq = 0;
 
@@ -179,6 +188,7 @@ export class WindowsInputDriver implements InputDriver {
     this.worker = null;
     this.workerReady = false;
     this.stdoutBuf = '';
+    this.stderrBuf = '';
   }
 
   private ensureWorker(): Promise<ChildProcessWithoutNullStreams> {
@@ -198,13 +208,25 @@ export class WindowsInputDriver implements InputDriver {
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          const detail = this.stderrBuf.trim().slice(0, 240);
           this.killWorker();
-          reject(new Error('Windows input worker startup timed out.'));
+          reject(new Error(`Windows input worker startup timed out.${detail ? ` ${detail}` : ''}`));
         }
       }, 15_000);
 
+      const onErrData = (chunk: Buffer) => {
+        this.stderrBuf = (this.stderrBuf + chunk.toString('utf8')).slice(-2000);
+      };
       const onData = (chunk: Buffer) => {
         this.stdoutBuf += chunk.toString('utf8');
+        if (!settled && this.stdoutBuf.includes('__SD_BOOT_ERR__')) {
+          settled = true;
+          clearTimeout(timer);
+          const msg = this.stdoutBuf.slice(this.stdoutBuf.indexOf('__SD_BOOT_ERR__') + '__SD_BOOT_ERR__'.length).trim().slice(0, 260);
+          this.killWorker();
+          reject(new Error(`Windows input worker failed to initialize: ${msg || this.stderrBuf.trim().slice(0, 200)}`));
+          return;
+        }
         if (!settled && this.stdoutBuf.includes('__SD_READY__')) {
           settled = true;
           clearTimeout(timer);
@@ -214,6 +236,7 @@ export class WindowsInputDriver implements InputDriver {
           resolve(proc);
         }
       };
+      proc.stderr.on('data', onErrData);
       proc.stdout.on('data', onData);
       proc.once('error', (err) => {
         if (!settled) {
@@ -227,15 +250,28 @@ export class WindowsInputDriver implements InputDriver {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
+          const detail = this.stderrBuf.trim().slice(0, 240);
           this.killWorker();
-          reject(new Error('Windows input worker exited during startup.'));
+          reject(new Error(`Windows input worker exited during startup.${detail ? ` ${detail}` : ''}`));
         } else {
           this.worker = null;
           this.workerReady = false;
         }
       });
 
-      proc.stdin.write(`${PS_BOOTSTRAP}\n`);
+      const bootScript = `try {\r\n${WINDOWS_PS_BOOTSTRAP.replace(/\r?\n/g, '\r\n')}\r\n} catch { [Console]::WriteLine('__SD_BOOT_ERR__ ' + ($_.Exception.Message -replace '[\\r\\n]+', ' ')) }`;
+      const bootB64 = Buffer.from(bootScript, 'utf8').toString('base64');
+      proc.stdin.write(
+        `Invoke-Expression ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${bootB64}')))\n`,
+      );
+    });
+  }
+
+  /** Pre-warms the persistent PowerShell + user32 worker in the background while the model thinks. */
+  warmUp(): void {
+    if (process.platform !== 'win32' || this.workerReady || this.worker) return;
+    void this.ensureWorker().catch(() => {
+      // Non-fatal: real error will surface clearly if an action actually runs
     });
   }
 
@@ -262,8 +298,13 @@ export class WindowsInputDriver implements InputDriver {
         };
         const onData = (chunk: Buffer) => {
           localBuf += chunk.toString('utf8');
-          if (localBuf.includes(errToken)) {
-            finish(new Error('Windows input action failed.'));
+          const errIdx = localBuf.indexOf(errToken);
+          if (errIdx >= 0) {
+            const nl = localBuf.indexOf('\n', errIdx);
+            if (nl >= 0) {
+              const detail = localBuf.slice(errIdx + errToken.length, nl).replace(/^[:\s]+/, '').trim();
+              finish(new Error(detail ? `Windows input failed: ${detail}` : 'Windows input action failed.'));
+            }
           } else if (localBuf.includes(token)) {
             finish();
           }
@@ -282,7 +323,7 @@ export class WindowsInputDriver implements InputDriver {
         proc.once('exit', onExit);
         signal?.addEventListener('abort', onAbort, { once: true });
 
-        const cmd = `try { $s = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); Invoke-Expression $s; [Console]::WriteLine('${token}') } catch { [Console]::WriteLine('${errToken}') }\n`;
+        const cmd = `try { $s = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); Invoke-Expression $s; [Console]::WriteLine('${token}') } catch { [Console]::WriteLine('${errToken}:' + ($_.Exception.Message -replace '[\\r\\n]+', ' ')) }\n`;
         proc.stdin.write(cmd);
       });
     });

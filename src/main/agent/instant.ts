@@ -9,9 +9,28 @@ export type InstantAction =
   | { kind: 'press_key'; key: string; label: string }
   | { kind: 'hotkey'; keys: string[]; label: string }
   | { kind: 'focus_app'; app: string; launchIfMissing: boolean; label: string }
+  | { kind: 'open_url'; url: string; browser?: string; label: string }
   | { kind: 'clear_overlay'; label: string };
 
 const SKIP_WORDS = /\b(and|then|after|if|when|tell|explain|find|click|type|write|draw|circle|highlight|what|why|how|where|check|verify)\b/i;
+
+const KNOWN_INSTANT_SITES: Record<string, { url: string; label: string }> = {
+  yt: { url: 'https://www.youtube.com', label: 'YouTube' },
+  youtube: { url: 'https://www.youtube.com', label: 'YouTube' },
+  google: { url: 'https://www.google.com', label: 'Google' },
+  gmail: { url: 'https://mail.google.com', label: 'Gmail' },
+  github: { url: 'https://github.com', label: 'GitHub' },
+  chatgpt: { url: 'https://chatgpt.com', label: 'ChatGPT' },
+  reddit: { url: 'https://www.reddit.com', label: 'Reddit' },
+  twitter: { url: 'https://x.com', label: 'X' },
+  x: { url: 'https://x.com', label: 'X' },
+  twitch: { url: 'https://www.twitch.tv', label: 'Twitch' },
+  netflix: { url: 'https://www.netflix.com', label: 'Netflix' },
+  wikipedia: { url: 'https://www.wikipedia.org', label: 'Wikipedia' },
+  linkedin: { url: 'https://www.linkedin.com', label: 'LinkedIn' },
+  instagram: { url: 'https://www.instagram.com', label: 'Instagram' },
+  whatsapp: { url: 'https://web.whatsapp.com', label: 'WhatsApp' },
+};
 
 const KNOWN_INSTANT_APPS = new Set([
   'chrome', 'google chrome', 'chromium', 'firefox', 'edge', 'microsoft edge', 'brave', 'safari',
@@ -31,12 +50,40 @@ function primaryModifier(): string {
 
 export function parseInstantCommand(rawText: string): InstantAction | null {
   const text = rawText.trim().replace(/[.!]+$/, '').trim();
-  if (!text || text.length > 64) return null;
+  if (!text || text.length > 72) return null;
   if (text.startsWith('/')) return null;
 
   // Clear overlay annotations instantly
   if (/^(clear|erase|remove)\s+(the\s+)?(overlay|screen|annotations?|drawings?|notes?|badges?)$/i.test(text)) {
     return { kind: 'clear_overlay', label: 'Clear overlay' };
+  }
+
+  // Instant browser + site launch ("open chrome and open yt", "open youtube", "go to github.com")
+  const browserAndSite = text.match(
+    /^(?:open|launch)\s+(chrome|google chrome|edge|firefox|brave|safari)\s+(?:and\s+)?(?:open|go\s+to|visit)?\s*([a-z0-9.-]+)$/i,
+  );
+  if (browserAndSite) {
+    const browser = browserAndSite[1].trim();
+    const siteKey = browserAndSite[2].trim().toLowerCase();
+    const known = KNOWN_INSTANT_SITES[siteKey];
+    if (known) {
+      return { kind: 'open_url', url: known.url, browser, label: `Open ${known.label}` };
+    }
+    if (/^[a-z0-9-]+\.[a-z]{2,12}$/i.test(siteKey)) {
+      return { kind: 'open_url', url: `https://${siteKey}`, browser, label: `Open ${siteKey}` };
+    }
+  }
+
+  const directSite = text.match(/^(?:open|go\s+to|visit)\s+([a-z0-9.-]+)$/i);
+  if (directSite) {
+    const siteKey = directSite[1].trim().toLowerCase();
+    const known = KNOWN_INSTANT_SITES[siteKey];
+    if (known) {
+      return { kind: 'open_url', url: known.url, label: `Open ${known.label}` };
+    }
+    if (/^[a-z0-9-]+\.[a-z]{2,12}$/i.test(siteKey) && !KNOWN_INSTANT_APPS.has(siteKey)) {
+      return { kind: 'open_url', url: `https://${siteKey}`, label: `Open ${siteKey}` };
+    }
   }
 
   // Reject compound or analytical prompts so the full agent handles them

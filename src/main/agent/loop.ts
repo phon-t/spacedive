@@ -225,6 +225,7 @@ export interface AgentLoopDeps {
   ) => Promise<T>;
   createAdapter?: (profile: ProviderProfile) => TurnModelAdapter;
   createRealtime?: typeof createRealtimeSession;
+  openUrl?: (url: string) => Promise<void>;
 }
 
 export class AgentLoop {
@@ -1121,7 +1122,27 @@ export class AgentLoop {
           this.state = 'acting';
           this.statusLine = instant.label;
           this.emit(false);
-          if (instant.kind === 'focus_app') {
+          if (instant.kind === 'open_url' && this.deps.openUrl && !settings.dryRun) {
+            if (instant.browser) {
+              const ac = new AbortController();
+              await focusOrLaunchApp(instant.browser, {
+                launchIfMissing: false,
+                dryRun: false,
+                signal: ac.signal,
+              }).catch(() => undefined);
+            }
+            await this.deps.openUrl(instant.url);
+            const dt = Date.now() - tStart;
+            this.stepCount++;
+            this.lastTimings = { captureMs: 0, modelMs: 0, actionMs: dt, totalMs: dt };
+            this.addTranscript('action', `${instant.label} (${instant.url}, instant ${dt}ms)`, { source: 'tool', status: 'ok' });
+            this.pushTimeline('done', `${instant.label} (instant)`, 'ok', dt);
+            this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
+            this.statusLine = `Opened ${instant.label.replace(/^Open\s+/i, '')}`;
+            this.taskEnded = true;
+            this.emit();
+            return;
+          } else if (instant.kind === 'focus_app') {
             const ac = new AbortController();
             const res = await focusOrLaunchApp(instant.app, {
               launchIfMissing: instant.launchIfMissing,
@@ -1136,11 +1157,12 @@ export class AgentLoop {
               this.pushTimeline('done', `${instant.label} (instant)`, 'ok', dt);
               this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
               this.statusLine = res.message;
+              this.taskEnded = true;
               this.emit();
               return;
             }
             // Fall through to normal LLM loop if app switch couldn't find the app
-          } else {
+          } else if (instant.kind !== 'open_url') {
             const display = this.deps.resolveDisplay(settings.preferredDisplayId);
             const ac = new AbortController();
             const action =
@@ -1174,6 +1196,7 @@ export class AgentLoop {
             this.pushTimeline('done', `${instant.label} (instant)`, 'ok', dt);
             this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
             this.statusLine = instant.label;
+            this.taskEnded = true;
             this.emit();
             return;
           }
@@ -1190,6 +1213,8 @@ export class AgentLoop {
     const myGen = ++this.runGeneration;
     this.stoppedByUser = false;
     this.activeRun = true;
+    // Pre-warm native Windows input worker in the background while turn 1 runs so click #1 takes ~12ms.
+    this.deps.executor.warmUp();
     let promptText: string | undefined = initialPrompt;
     let promptSource = source;
     let resumeExisting = initialPrompt === undefined && this.messages.length > 0;

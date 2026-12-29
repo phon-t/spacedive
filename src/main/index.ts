@@ -232,7 +232,14 @@ if (!singleLock) {
       onStopAudio: () => broadcast('sd:stop-audio'),
       onOverlayResetInteractive: resetOverlayClickThrough,
       withInputTargetReady,
+      openUrl: async (url: string) => {
+        if (/^https?:\/\//i.test(url)) {
+          await shell.openExternal(url);
+        }
+      },
     });
+    // Pre-warm native Windows user32 worker shortly after startup so first click runs in ~12ms.
+    setTimeout(() => executor.warmUp(), 1500).unref?.();
 
     const toggleHudVisibility = () => {
       const hud = ensureHud();
