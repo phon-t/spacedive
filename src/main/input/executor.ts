@@ -3,7 +3,7 @@ import type { ActionSpeed, ComputerAction, DisplayInfo, PointerMode } from '../.
 import { LinuxInputDriver } from './linux';
 import { MacOSInputDriver } from './macos';
 import { MockInputDriver } from './mock';
-import { checkAborted, normToDisplayPx, sleepAbortable, type InputDriver } from './types';
+import { checkAborted, normToDisplayPx, sleepAbortable, smoothDragPathPoints, type InputDriver } from './types';
 import { WindowsInputDriver } from './windows';
 
 export interface ExecutorHooks {
@@ -103,20 +103,29 @@ export class ActionExecutor {
     }
   }
 
+  /** Immediately hides the virtual agent cursor (called as soon as a task finishes, pauses, or stops). */
+  hideCursor(): void {
+    if (this.hideCursorTimer) {
+      clearTimeout(this.hideCursorTimer);
+      this.hideCursorTimer = undefined;
+    }
+    this.hooks.onCursorUpdate?.({
+      visible: false,
+      x: this.lastX,
+      y: this.lastY,
+      label: undefined,
+      clicking: false,
+      dragging: false,
+      dragFromX: undefined,
+      dragFromY: undefined,
+    });
+  }
+
   private scheduleCursorHide(): void {
     if (this.hideCursorTimer) clearTimeout(this.hideCursorTimer);
     this.hideCursorTimer = setTimeout(() => {
-      this.hooks.onCursorUpdate?.({
-        visible: false,
-        x: this.lastX,
-        y: this.lastY,
-        label: undefined,
-        clicking: false,
-        dragging: false,
-        dragFromX: undefined,
-        dragFromY: undefined,
-      });
-    }, 3600);
+      this.hideCursor();
+    }, 1200);
   }
 
   /**
@@ -242,7 +251,11 @@ export class ActionExecutor {
     // In 'parked' mode, move_mouse only moves SpaceDive's dedicated virtual cursor (never hijacks user's OS mouse).
     const skipOsForParkedMove = pointerMode === 'parked' && action.type === 'move_mouse';
     if (!skipOsForParkedMove) {
-      await driver.execute(action, display, {
+      const execAction =
+        isDragPath && action.points!.length >= 3
+          ? { ...action, points: smoothDragPathPoints(action.points!) }
+          : action;
+      await driver.execute(execAction, display, {
         signal: options.signal,
         typeCharDelayMs: profile.typeCharDelayMs,
         dragDurationMs: profile.dragDurationMs,

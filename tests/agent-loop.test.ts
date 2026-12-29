@@ -88,7 +88,9 @@ describe('AgentLoop and emergency controls', () => {
     expect(h.executor.mockDriver.history).toHaveLength(1);
     expect(notes).toHaveLength(1);
     expect(notes[0].text).toBe('Searching…');
-    expect(speech?.background).toBe('#ffffff');
+    expect(notes[0].background).toBe('#fcfcfb');
+    // Routine actions stay quiet on screen (on-screen speech is rare: only questions, important notices, or explicit info requests).
+    expect(speech).toBeUndefined();
     expect(snap.stepCount).toBe(3);
   });
 

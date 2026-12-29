@@ -717,9 +717,9 @@ if (!singleLock) {
       }
       hudWin.setIgnoreMouseEvents(!interactive, { forward: true });
     });
-    ipcMain.on('sd:hud-drag-start', () => {
+    ipcMain.on('sd:hud-drag-start', (_e, grabOffsetX?: number, grabOffsetY?: number) => {
       if (alive(hudWin)) {
-        hudDrag.start(hudWin);
+        hudDrag.start(hudWin, grabOffsetX, grabOffsetY);
       }
     });
     ipcMain.on('sd:hud-drag-end', (_e, commit = true) => {

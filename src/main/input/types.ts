@@ -85,3 +85,52 @@ export function computeContinuousDragSteps(
   return Math.max(24, Math.min(maxSteps, Math.round(distPx / 4)));
 }
 
+/**
+ * Smooths multi-point drag_path waypoints via Catmull-Rom spline interpolation so
+ * curves drawn in MS Paint / GIMP / Photoshop / Krita flow smoothly instead of
+ * looking like jagged straight-line polygons.
+ */
+export function smoothDragPathPoints(
+  points: Array<{ x: number; y: number }>,
+  maxPoints = 96,
+): Array<{ x: number; y: number }> {
+  if (points.length < 3) return points;
+  const clampedMax = Math.max(points.length, Math.min(160, maxPoints));
+  const segCount = points.length - 1;
+  const subsPerSeg = Math.max(2, Math.min(8, Math.floor((clampedMax - 1) / segCount)));
+  if (subsPerSeg <= 1) return points;
+
+  const out: Array<{ x: number; y: number }> = [points[0]];
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+  for (let i = 0; i < segCount; i++) {
+    const p0 = points[Math.max(0, i - 1)];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[Math.min(points.length - 1, i + 2)];
+
+    for (let s = 1; s <= subsPerSeg; s++) {
+      const t = s / subsPerSeg;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+      const y =
+        0.5 *
+        (2 * p1.y +
+          (-p0.y + p2.y) * t +
+          (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+          (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+      out.push({ x: clamp01(x), y: clamp01(y) });
+    }
+  }
+  const last = points[points.length - 1];
+  out[out.length - 1] = { x: clamp01(last.x), y: clamp01(last.y) };
+  return out;
+}
+
+

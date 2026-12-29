@@ -625,7 +625,7 @@ export interface SpaceDiveAPI {
   setHudExpanded(expanded: boolean): Promise<void>;
   setHudHeight(heightPx: number): Promise<void>;
   setHudInteractive(interactive: boolean): Promise<void>;
-  startHudDrag?(): void;
+  startHudDrag?(grabOffsetX?: number, grabOffsetY?: number): void;
   endHudDrag?(commit?: boolean): void;
   moveHudBy(dx: number, dy: number, commit?: boolean): Promise<void>;
   resetHudPosition(): Promise<void>;

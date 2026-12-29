@@ -28,11 +28,11 @@ export const ACTION_SPEED_PROFILES: Record<ActionSpeed, ActionSpeedProfile> = {
   balanced: {
     label: 'Balanced',
     description: 'Snappy real-time Skydive pace with GPU cursor glide.',
-    cursorGlideMs: 75,
+    cursorGlideMs: 45,
     preClickPauseMs: 0,
-    postActionDelayMs: 8,
+    postActionDelayMs: 6,
     typeCharDelayMs: 1,
-    dragDurationMs: 100,
+    dragDurationMs: 85,
   },
   fast: {
     label: 'Fast',
@@ -58,10 +58,10 @@ export interface ModelSpeedProfile {
 export const MODEL_SPEED_PROFILES: Record<ModelSpeed, ModelSpeedProfile> = {
   default: {
     label: 'Default',
-    description: 'Balanced sharp screenshots (1440px, Q84) with high grounding accuracy.',
+    description: 'Balanced sharp screenshots (1440px, Q82) with high grounding accuracy.',
     maxCaptureWidth: 1440,
-    jpegQuality: 84,
-    frameIntervalMs: 480,
+    jpegQuality: 82,
+    frameIntervalMs: 420,
     maxTokens: 4096,
     reasoningEffort: 'low',
   },

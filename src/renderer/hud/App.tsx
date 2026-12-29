@@ -617,6 +617,8 @@ export function HudApp() {
     return () => window.removeEventListener('mousemove', onWinMouseMove);
   }, []);
 
+  const dragBarOpenLockRef = useRef<boolean | null>(null);
+
   if (!snap) return null;
 
   const isBusy =
@@ -637,9 +639,8 @@ export function HudApp() {
       : `rgba(14, 14, 17, ${hudOpacity})`;
 
   const autoCollapse = hudAppearance.autoCollapse !== false;
-  const barOpen =
+  const computedBarOpen =
     !autoCollapse ||
-    isDragging ||
     hovered ||
     expanded ||
     inputFocused ||
@@ -650,6 +651,9 @@ export function HudApp() {
     Boolean(snap.canResume) ||
     Boolean(snap.voiceError) ||
     Boolean(snap.queuedPrompt);
+  // Keep HUD shape locked during drag so grabbing the centered mascot never morphs into a wide bar mid-drag!
+  const barOpen =
+    isDragging && dragBarOpenLockRef.current !== null ? dragBarOpenLockRef.current : computedBarOpen;
 
   // In Skydive resting mode (!barOpen), ALWAYS show the clean whisper pill below the Fire Mascot
   // with live text + Stop (when active) + Expand. Hide when expanded drawer or confirmation is open.
@@ -688,6 +692,7 @@ export function HudApp() {
     let rafId: number | null = null;
     let pendingPreviewPos: { x: number; y: number } | null = null;
     dragMovedRef.current = false;
+    dragBarOpenLockRef.current = barOpen;
     isDraggingRef.current = true;
     if (hoverTimerRef.current) {
       clearTimeout(hoverTimerRef.current);
@@ -703,8 +708,8 @@ export function HudApp() {
         setIsDragging(true);
         if (isElectronEnv) {
           if (spaceDive.startHudDrag) {
-            // Native 120Hz cursor-anchored drag in main process (zero IPC lag / zero DPI drift).
-            spaceDive.startHudDrag();
+            // Native 120Hz cursor-anchored drag anchored to exact pointerdown grab pixel (zero slip / zero drift).
+            spaceDive.startHudDrag(startClientX, startClientY);
           } else {
             void spaceDive.moveHudBy(ev.screenX - startScreenX, ev.screenY - startScreenY, false);
           }
@@ -743,6 +748,7 @@ export function HudApp() {
         // Ignore release errors
       }
       isDraggingRef.current = false;
+      dragBarOpenLockRef.current = null;
       setIsDragging(false);
       if (moved && isElectronEnv) {
         if (spaceDive.endHudDrag) {
@@ -761,7 +767,12 @@ export function HudApp() {
 
   const handleShellEnter = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    setHovered(true);
+    // Keep interactive hit-testing on in Electron, and cancel collapse if the bar is already open.
+    // Do NOT auto-morph the compact Fire Mascot into the 368px bar on hover, because morphing shifts
+    // the mascot away from the user's cursor right before they grab it to drag! Click opens the bar.
+    if (barOpen) {
+      setHovered(true);
+    }
     if (isElectronEnv) {
       lastInteractiveRef.current = true;
       void spaceDive.setHudInteractive(true);
@@ -836,7 +847,11 @@ export function HudApp() {
             }
             setTimeout(() => inputRef.current?.focus(), 40);
           }}
-          onFocus={() => setHovered(true)}
+          onFocus={(e) => {
+            if (!isDraggingRef.current && e.currentTarget.matches(':focus-visible')) {
+              setHovered(true);
+            }
+          }}
           title={`SpaceDive — ${snap.statusLine} (drag to move · click to type)`}
           aria-label="SpaceDive — drag to move, click to type"
         >

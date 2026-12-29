@@ -55,7 +55,7 @@ import type { RealtimeSession } from '../providers/realtime';
 import { FrameDiffDetector } from './frame-diff';
 import { normalizeZoomRegion, type ZoomRegion1000 } from './grounding';
 import { GroundingCache } from './grounding-cache';
-import { parseInstantCommand } from './instant';
+import { parseInstantCommand, parseVideoSeekTarget } from './instant';
 import { LoopGuard } from './loop-guard';
 import { redactSensitiveText } from './privacy-shield';
 import { buildSystemPrompt } from './prompt';
@@ -184,6 +184,56 @@ export function isMultiStepActionRequest(prompt: string): boolean {
       p,
     )
   );
+}
+
+export function isUserAskingForInfoOrText(prompt: string): boolean {
+  const p = prompt.trim();
+  if (!p) return false;
+  if (p.includes('?')) return true;
+  return /^(what|who|where|when|why|how|which|is|are|can|could|does|do|tell\s+me|explain|describe|summarize|read|answer|say|write|show\s+text|translate|list|compare|count|check\s+what|teach\s+me|guide\s+me|show\s+me\s+how)\b/i.test(
+    p,
+  ) || /\b(tell\s+me|explain|describe|summarize|read\s+this|what'?s\s+on|write\s+on\s+screen|show\s+a?\s*note|say\s+out\s+loud|teach\s+me|guide\s+me)\b/i.test(
+    p,
+  );
+}
+
+/**
+ * Keeps on-screen floating speech text RARE and intentional — only shown for 3 cases:
+ * 1. SpaceDive needs to ask the user something (question / clarification / choice)
+ * 2. SpaceDive has important information the user needs to know (blocker, error, warning, inability)
+ * 3. The user explicitly asked for an answer, explanation, or on-screen text.
+ * Routine action narration ("Clicking...", "Opening...", "Done.") stays off-screen.
+ */
+export function shouldShowTextOnScreen(
+  rawText: string,
+  opts: { userPrompt: string; hasToolCalls: boolean; isImportantOrError?: boolean },
+): boolean {
+  const text = rawText.trim();
+  if (!text) return false;
+  // 1. Asking the user something
+  if (
+    text.includes('?') ||
+    /\b(which\s+\w+|would\s+you\s+like|do\s+you\s+want|please\s+clarify|let\s+me\s+know|need\s+you\s+to|should\s+i|could\s+you|can\s+you)\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  // 2. Important info / warning / blocker the user needs to know
+  if (
+    opts.isImportantOrError ||
+    isHonestInabilitySummary(text) ||
+    /\b(warning|unverified|not\s+installed|permission|no\s+microphone|timed\s*out|quota|rate\s*limit|error)\b/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  // 3. User explicitly asked for information, explanation, or text (never during routine mid-action tool calls)
+  if (!opts.hasToolCalls && isUserAskingForInfoOrText(opts.userPrompt)) {
+    return true;
+  }
+  return false;
 }
 
 export interface AgentLoopDeps {
@@ -798,6 +848,17 @@ export class AgentLoop {
     this.emit();
   }
 
+  private hideAgentCursor(): void {
+    this.cursor = {
+      ...this.cursor,
+      visible: false,
+      clicking: false,
+      dragging: false,
+      label: undefined,
+    };
+    this.deps.executor.hideCursor();
+  }
+
   async stopSession(reason = 'Stopped by user'): Promise<void> {
     this.interrupt(reason);
     this.disconnectRealtime();
@@ -809,7 +870,7 @@ export class AgentLoop {
     this.statusLine = reason;
     this.voiceError = false;
     this.lastVoiceErrorMsg = '';
-    this.cursor = { ...this.cursor, visible: false, clicking: false, dragging: false };
+    this.hideAgentCursor();
     this.sessionStartedAt = 0;
     this.stepCount = 0;
     this.sessionAllowedCategories.clear();
@@ -832,6 +893,7 @@ export class AgentLoop {
     this.deps.onStopAudio?.();
     this.queuedSteering = undefined;
     this.clearPendingConfirm('deny');
+    this.hideAgentCursor();
     if (this.state === 'acting' || this.state === 'thinking' || this.state === 'awaiting_confirm') {
       this.state = 'paused';
       this.statusLine = reason;
@@ -981,6 +1043,7 @@ export class AgentLoop {
     this.frameDiff.reset();
     this.loopGuard.reset();
     this.deps.executor.resetCursorBaseline();
+    this.hideAgentCursor();
     this.deps.onOverlayResetInteractive?.();
     this.taskEnded = true;
     this.state = 'idle';
@@ -1316,7 +1379,12 @@ export class AgentLoop {
 
           if (isCancelled()) break;
 
-          this.messages.push({ role: 'user', text: promptText, image: frame });
+          const seekTarget = parseVideoSeekTarget(promptText);
+          const turnUserText = seekTarget
+            ? `${promptText}\n\n[Exact Video Seek Target: ${seekTarget.formatted} = ${seekTarget.totalSeconds} seconds (${seekTarget.youtubeParam}). Fastest 1-step methods: (1) On YouTube in browser, press hotkey ["ctrl","l"], then press_key "Right", type "&${seekTarget.youtubeParam}" (or "?${seekTarget.youtubeParam}" if URL has no "?"), and press_key "Enter" to jump to EXACTLY ${seekTarget.formatted} immediately! (2) On VLC, press hotkey ["ctrl","t"], type "${seekTarget.formatted}", press "Enter". (3) On any other player scrubber bar, read the total duration T (in seconds) on screen, compute exact normalized X = barLeft + (${seekTarget.totalSeconds} / T) * (barRight - barLeft), click ONCE on the progress bar, then fine-tune with press_keys_burst ArrowRight (+5s) / ArrowLeft (-5s).]`
+            : promptText;
+
+          this.messages.push({ role: 'user', text: turnUserText, image: frame });
           this.pruneHistory();
           promptText = undefined;
         }
@@ -1324,11 +1392,13 @@ export class AgentLoop {
 
         let finished = false;
         let truncationRetries = 0;
+        let emptyResponseRetries = 0;
         while (!finished && !isCancelled()) {
           if (this.checkBudgets()) {
             this.state = 'paused';
             this.statusLine = this.budgetWarning ?? 'Budget cap reached';
             this.addTranscript('system', this.statusLine, { status: 'paused' });
+            this.hideAgentCursor();
             this.emit();
             finished = true;
             break;
@@ -1363,6 +1433,10 @@ export class AgentLoop {
           let usedProfile: ProviderProfile = provider;
           const firstStepLimitMs = this.deps.firstStepTimeoutMs ?? 15_000;
           const isFirstStep = this.taskStepCount === 0;
+          // Apply stall guard to EVERY step (15s on step 0, 25s idle timeout on subsequent steps, reset per chunk)
+          // so a hung network stream mid-task never silently freezes for 3 minutes!
+          const stepStallLimitMs = isFirstStep ? firstStepLimitMs : Math.max(firstStepLimitMs, 25_000);
+          const allowStreamSpeechOnScreen = isUserAskingForInfoOrText(this.currentTaskPrompt);
 
           const runWithRetry = async (target: TurnModelAdapter, allowMultipleAttempts: boolean) => {
             const maxAttempts = allowMultipleAttempts ? 3 : 1;
@@ -1376,15 +1450,17 @@ export class AgentLoop {
               const onParentAbort = () => attemptAc.abort();
               controller.signal.addEventListener('abort', onParentAbort, { once: true });
               let stallTimedOut = false;
-              let gotFirstToken = false;
-              const stallTimer = isFirstStep
-                ? setTimeout(() => {
-                    if (!gotFirstToken && !isCancelled()) {
-                      stallTimedOut = true;
-                      attemptAc.abort();
-                    }
-                  }, firstStepLimitMs)
-                : undefined;
+              let stallTimer: ReturnType<typeof setTimeout> | undefined;
+              const armStallTimer = () => {
+                if (stallTimer) clearTimeout(stallTimer);
+                stallTimer = setTimeout(() => {
+                  if (!isCancelled()) {
+                    stallTimedOut = true;
+                    attemptAc.abort();
+                  }
+                }, stepStallLimitMs);
+              };
+              armStallTimer();
 
               try {
                 const turnReq: AgentTurnRequest = {
@@ -1397,14 +1473,16 @@ export class AgentLoop {
                 Object.defineProperty(turnReq, 'onTextDelta', {
                   value: (chunk: string) => {
                     if (!chunk || isCancelled()) return;
-                    gotFirstToken = true;
-                    if (stallTimer) clearTimeout(stallTimer);
+                    armStallTimer();
                     this.streamingText += chunk;
                     const now = Date.now();
                     if (now - this.lastStreamEmitAt >= 90) {
                       this.lastStreamEmitAt = now;
                       this.statusLine = this.streamingText.trim().slice(-84) || 'Thinking…';
-                      this.showSpeechOnScreen(this.streamingText.trim(), true);
+                      // Only stream floating speech text onto the screen when the user actually asked for text/info!
+                      if (allowStreamSpeechOnScreen) {
+                        this.showSpeechOnScreen(this.streamingText.trim(), true);
+                      }
                       this.emit(false);
                     }
                   },
@@ -1415,11 +1493,11 @@ export class AgentLoop {
                 return res;
               } catch (err) {
                 const effectiveErr = stallTimedOut
-                  ? new Error(`Provider timed out after ${Math.round(firstStepLimitMs / 1000)}s with 0 steps.`)
+                  ? new Error(`Provider timed out after ${Math.round(stepStallLimitMs / 1000)}s with no response.`)
                   : err;
                 lastErr = effectiveErr;
                 const userAborted = isCancelled();
-                const retryable = !userAborted && !stallTimedOut && isTransientError(effectiveErr);
+                const retryable = !userAborted && (!stallTimedOut || attempt < maxAttempts) && isTransientError(effectiveErr);
                 if (!retryable || attempt >= maxAttempts) {
                   throw effectiveErr;
                 }
@@ -1526,11 +1604,40 @@ export class AgentLoop {
             this.state = 'error';
             this.statusLine = fallbackMsg;
             this.addTranscript('system', fallbackMsg, { status: 'error' });
+            this.showSpeechOnScreen(fallbackMsg);
             this.taskEnded = true;
             finished = true;
             break;
           }
           truncationRetries = 0;
+
+          // Recover cleanly if the provider returned a completely empty response (no text AND no tool call)
+          // instead of silently going "Ready" with zero message!
+          if (!resp.text.trim() && resp.toolCalls.length === 0) {
+            if (emptyResponseRetries < 2 && !isCancelled()) {
+              emptyResponseRetries++;
+              this.statusLine = 'Continuing…';
+              this.pushTimeline('plan', `Empty reply — retrying (${emptyResponseRetries}/2)`, 'running', turnMs);
+              this.emit(false);
+              this.messages.push({
+                role: 'user',
+                text: 'Your previous response was empty (no text and no valid tool call). Continue the task right now with the next concrete tool call, or briefly tell the user the result/blocker.',
+              });
+              this.pruneHistory();
+              continue;
+            }
+            const emptyMsg = 'Model stopped responding with an empty reply. Click Retry or switch models.';
+            this.lastError = emptyMsg;
+            this.canRetry = true;
+            this.state = 'error';
+            this.statusLine = emptyMsg;
+            this.addTranscript('system', emptyMsg, { status: 'error' });
+            this.showSpeechOnScreen(emptyMsg);
+            this.taskEnded = true;
+            finished = true;
+            break;
+          }
+          emptyResponseRetries = 0;
 
           this.pushTimeline(
             'plan',
@@ -1550,10 +1657,16 @@ export class AgentLoop {
             if (normText && normText !== this.lastAssistantTextNorm) {
               this.lastAssistantTextNorm = normText;
               this.addTranscript('assistant', resp.text, { source: promptSource });
-              this.showSpeechOnScreen(resp.text);
+              const showOnScreen = shouldShowTextOnScreen(resp.text, {
+                userPrompt: this.currentTaskPrompt,
+                hasToolCalls: resp.toolCalls.length > 0,
+              });
+              if (showOnScreen) {
+                this.showSpeechOnScreen(resp.text);
+              }
               const shouldSpeak =
                 (currentSettings.replyMode ?? (currentSettings.autoSpeakReplies ? 'voice' : 'text')) === 'voice';
-              if (shouldSpeak && !this.muted) {
+              if (shouldSpeak && !this.muted && showOnScreen) {
                 this.deps.onSpeakText?.(resp.text);
               }
             }
@@ -1575,6 +1688,7 @@ export class AgentLoop {
               totalMs: turnCaptureMs + turnMs,
             };
             turnCaptureMs = 0;
+            this.hideAgentCursor();
             this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
             this.statusLine = resp.text ? resp.text.slice(0, 72) : 'Ready';
             this.taskEnded = true;
@@ -1584,8 +1698,8 @@ export class AgentLoop {
 
           // Execute tool calls while GUARANTEEING every call.id receives a matching ToolResult
           // (prevents HTTP 400 orphaned tool_calls on abort, deny, finish, pause, or error).
-          // Safe batching: allow click -> type_text -> press_key chains in ONE round-trip,
-          // pausing for reobserve only before a second pointer click/drag (e.g. menu -> submenu).
+          // Safe batching: allow click -> type_text -> press_key chains AND multi-stroke drag_path batches
+          // in ONE round-trip, pausing for reobserve only before a second pointer click/drag after a click.
           const results: ToolResult[] = [];
           const answeredIds = new Set<string>();
           let denied = false;
@@ -1625,6 +1739,7 @@ export class AgentLoop {
                 denied = true;
                 finished = true;
                 this.canResume = true;
+                this.hideAgentCursor();
                 this.state = 'paused';
                 this.statusLine = 'Action denied — click Resume or send a new instruction';
                 break;
@@ -1633,6 +1748,7 @@ export class AgentLoop {
                 finished = true;
                 this.taskEnded = true;
                 this.canRetry = false;
+                this.hideAgentCursor();
                 this.state = 'paused';
                 break;
               }
@@ -1640,12 +1756,14 @@ export class AgentLoop {
                 finished = true;
                 this.taskEnded = true;
                 this.canRetry = false;
+                this.hideAgentCursor();
                 this.state = this.inputMode === 'voice' && !this.muted ? 'listening' : 'paused';
                 this.statusLine = String(call.args.summary ?? 'Done');
                 break;
               }
               if ((this.state as SessionState) === 'paused') {
                 finished = true;
+                this.hideAgentCursor();
                 if (!this.canResume) {
                   this.taskEnded = true;
                 }
@@ -1708,12 +1826,16 @@ export class AgentLoop {
         await this.runTurnLoop(next.text, next.source);
         return;
       }
+      const userCancelled =
+        this.stoppedByUser ||
+        this.runGeneration !== myGen ||
+        Boolean(this.abortController?.signal.aborted);
       if (this.deniedByUser) {
         this.canRetry = false;
         this.canResume = true;
         this.state = 'paused';
         this.statusLine = 'Action denied — click Resume or send a new instruction';
-      } else if (this.stoppedByUser || this.runGeneration !== myGen || (err instanceof Error && (err.name === 'AbortError' || err.message === 'Aborted'))) {
+      } else if (userCancelled) {
         this.taskEnded = true;
         this.canRetry = false;
         if (this.state === 'thinking' || this.state === 'acting') {
@@ -1729,6 +1851,7 @@ export class AgentLoop {
         this.state = 'error';
         this.statusLine = msg.slice(0, 96);
         this.addTranscript('system', `Error: ${msg}`, { status: 'error' });
+        this.showSpeechOnScreen(msg);
       }
     } finally {
       if (this.runGeneration === myGen) {
@@ -1737,6 +1860,7 @@ export class AgentLoop {
         this.streamingText = '';
         this.activeStepNumber = undefined;
         this.stepStartedAt = undefined;
+        this.hideAgentCursor();
       }
       this.emit();
     }
@@ -2357,9 +2481,17 @@ export class AgentLoop {
         source: 'tool',
         status: 'ok',
       });
-      if (!alreadyShownSameAnswer) {
+      const showFinishOnScreen =
+        !alreadyShownSameAnswer &&
+        shouldShowTextOnScreen(finalSummary, {
+          userPrompt: this.currentTaskPrompt,
+          hasToolCalls: false,
+          isImportantOrError: honestInability || (settings.mode === 'act' && !settings.dryRun && this.lastMutatingActionNoChange),
+        });
+      if (showFinishOnScreen) {
         this.showSpeechOnScreen(finalSummary);
       }
+      this.hideAgentCursor();
       this.activeStepNumber = undefined;
       this.stepStartedAt = undefined;
       return { toolCallId: call.id, name: call.name, ok: true, output: finalSummary };
@@ -2647,8 +2779,8 @@ export class AgentLoop {
             imageMime: frame?.mimeType,
           };
         }
-        if (this.taskSetupStepsBeforeStroke >= PAINT_MAX_SETUP_STEPS - 2) {
-          paintNote = ` Warning: ${this.taskSetupStepsBeforeStroke}/${PAINT_MAX_SETUP_STEPS} setup steps used with 0 drawing strokes. Keep any reference visible, stop tweaking tools, and place a continuous drag_path or drag stroke on the canvas immediately.`;
+        if (this.taskSetupStepsBeforeStroke >= 2) {
+          paintNote = ` Notice: ${this.taskSetupStepsBeforeStroke}/${PAINT_MAX_SETUP_STEPS} setup steps used with 0 strokes. MS Paint already starts with a working brush on the white canvas — stop clicking menus/dialogs and immediately batch 3–5 smooth drag_path strokes inside the white canvas now.`;
         }
       }
 

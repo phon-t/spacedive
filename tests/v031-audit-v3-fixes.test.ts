@@ -528,7 +528,7 @@ describe('SpaceDive v3 audit fixes & Benson-inspired upgrades', () => {
       expect(winSrc).toContain('win.setPosition(next.x, next.y, false)');
       expect(appSrc).toContain('setPointerCapture');
       expect(appSrc).toContain('isDraggingRef.current = true');
-      expect(appSrc).toContain('spaceDive.startHudDrag()');
+      expect(appSrc).toContain('spaceDive.startHudDrag(');
       expect(idxSrc).toContain("ipcMain.on('sd:hud-drag-start'");
       expect(idxSrc).toContain('if (hudDrag.isDragging) return;');
     });

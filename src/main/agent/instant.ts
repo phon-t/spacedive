@@ -182,3 +182,81 @@ export function parseInstantCommand(rawText: string): InstantAction | null {
 
   return null;
 }
+
+export interface VideoSeekTarget {
+  totalSeconds: number;
+  formatted: string;
+  youtubeParam: string;
+}
+
+function formatVideoTimestamp(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Extracts an exact target timestamp from natural video-seeking prompts like:
+ * - "skip video to exactly 34 min" -> 2040s ("34:00", "t=2040s")
+ * - "jump to 1:05:30" -> 3930s ("1:05:30", "t=3930s")
+ * - "seek to 2m 15s" -> 135s ("2:15", "t=135s")
+ */
+export function parseVideoSeekTarget(rawText: string): VideoSeekTarget | null {
+  const text = rawText.trim();
+  if (!text) return null;
+  if (/\b(timer|alarm|reminder|meeting|calendar|countdown)\b/i.test(text)) {
+    return null;
+  }
+  if (!/\b(skip|seek|jump|go\s+to|fast\s*forward|scrub|move|set|play\s+from|start\s+at)\b/i.test(text)) {
+    return null;
+  }
+  if (
+    !/\b(video|youtube|yt|player|vlc|movie|clip|stream|timestamp|min|mins|minute|minutes|sec|secs|second|seconds|hr|hour|hours)\b/i.test(text) &&
+    !/\b\d{1,2}:\d{2}\b/.test(text) &&
+    !/\b\d+\s*(?:h|m|s)\b/i.test(text)
+  ) {
+    return null;
+  }
+
+  // Pattern 1: HH:MM:SS or MM:SS
+  const colonMatch = text.match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/);
+  if (colonMatch) {
+    const a = Number(colonMatch[1]);
+    const b = Number(colonMatch[2]);
+    const c = colonMatch[3] !== undefined ? Number(colonMatch[3]) : undefined;
+    const totalSeconds = c !== undefined ? a * 3600 + b * 60 + c : a * 60 + b;
+    if (Number.isFinite(totalSeconds) && totalSeconds >= 0 && totalSeconds < 86_400) {
+      return {
+        totalSeconds,
+        formatted: formatVideoTimestamp(totalSeconds),
+        youtubeParam: `t=${totalSeconds}s`,
+      };
+    }
+  }
+
+  // Pattern 2: "1h 34m 10s", "34 min", "34 minutes 20 seconds", "90 sec"
+  const hMatch = text.match(/\b(\d{1,2})\s*(?:h|hr|hrs|hour|hours)\b/i);
+  const mMatch = text.match(/\b(\d{1,3})\s*(?:m|min|mins|minute|minutes)\b/i);
+  const sMatch = text.match(/\b(\d{1,4})\s*(?:s|sec|secs|second|seconds)\b/i);
+  if (hMatch || mMatch || sMatch) {
+    const hrs = hMatch ? Number(hMatch[1]) : 0;
+    const mins = mMatch ? Number(mMatch[1]) : 0;
+    const secs = sMatch ? Number(sMatch[1]) : 0;
+    const totalSeconds = hrs * 3600 + mins * 60 + secs;
+    if (Number.isFinite(totalSeconds) && totalSeconds > 0 && totalSeconds < 86_400) {
+      return {
+        totalSeconds,
+        formatted: formatVideoTimestamp(totalSeconds),
+        youtubeParam: `t=${totalSeconds}s`,
+      };
+    }
+  }
+
+  return null;
+}
+

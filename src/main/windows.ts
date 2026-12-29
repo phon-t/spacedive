@@ -73,17 +73,30 @@ export class HudDragTracker {
     return this.timer !== null;
   }
 
-  start(win: BrowserWindow): void {
+  start(win: BrowserWindow, grabOffsetX?: number, grabOffsetY?: number): void {
     this.stop(false);
     if (!win || win.isDestroyed()) return;
     const cursor = screen.getCursorScreenPoint();
     const b = win.getBounds();
     this.activeWin = win;
     this.size = { width: b.width, height: b.height };
-    this.grabOffset = { x: cursor.x - b.x, y: cursor.y - b.y };
+    const useExactClientOffset =
+      typeof grabOffsetX === 'number' &&
+      typeof grabOffsetY === 'number' &&
+      Number.isFinite(grabOffsetX) &&
+      Number.isFinite(grabOffsetY) &&
+      grabOffsetX >= 0 &&
+      grabOffsetX <= b.width &&
+      grabOffsetY >= 0 &&
+      grabOffsetY <= b.height;
+    this.grabOffset = useExactClientOffset
+      ? { x: Math.round(grabOffsetX), y: Math.round(grabOffsetY) }
+      : { x: cursor.x - b.x, y: cursor.y - b.y };
     this.lastPos = { x: b.x, y: b.y };
     // Never allow click-through forwarding to steal focus mid-drag.
     win.setIgnoreMouseEvents(false);
+    // Snap immediately on frame 0 so the HUD never slips behind the grab point.
+    this.tick();
 
     this.timer = setInterval(() => {
       this.tick();

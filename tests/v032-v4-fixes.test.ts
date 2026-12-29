@@ -390,13 +390,13 @@ describe('SpaceDive v4 Problem List — All 15 Fixes', () => {
     expect(closeBlock).toContain('Task Scope Guard');
   });
 
-  it('14 & 15. Settings uses real appVersion (not hardcoded v0.3) and README/package.json are synced to 0.2.4 Setup+portable', () => {
+  it('14 & 15. Settings uses real appVersion (not hardcoded v0.3) and README/package.json are synced to 0.2.5 Setup+portable', () => {
     const settingsSrc = readFileSync(join(ROOT, 'src/renderer/settings/SettingsApp.tsx'), 'utf8');
     expect(settingsSrc).toContain('MIT · v{appVersion}');
     expect(settingsSrc).not.toContain('MIT · v0.3');
 
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
-    expect(pkg.version).toBe('0.2.4');
+    expect(pkg.version).toBe('0.2.5');
 
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
     expect(readme).toContain(`SpaceDive-Setup-${pkg.version}.exe`);

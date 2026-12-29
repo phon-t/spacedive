@@ -98,7 +98,7 @@ export function SettingsApp() {
   const [newKeyword, setNewKeyword] = useState('');
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
-  const [appVersion, setAppVersion] = useState<string>('0.2.4');
+  const [appVersion, setAppVersion] = useState<string>('0.2.5');
   const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null);
   const [micStatus, setMicStatus] = useState<string>('Checking…');
   const [workerTestResult, setWorkerTestResult] = useState<{ ok: boolean; message: string } | null>(null);

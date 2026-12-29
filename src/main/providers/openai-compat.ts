@@ -369,29 +369,39 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         }
         if (sseBuf.trim()) handleSseLine(sseBuf);
 
+        const safeParseToolArgs = (rawArgs: string): Record<string, unknown> | null => {
+          const trimmed = rawArgs.trim();
+          if (!trimmed) return {};
+          const candidates = [
+            trimmed,
+            trimmed.replace(/,\s*([}\]])/g, '$1'),
+            `${trimmed.replace(/,\s*$/, '')}}`,
+          ];
+          for (const candidate of candidates) {
+            try {
+              const parsed = JSON.parse(candidate) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed as Record<string, unknown>;
+              }
+            } catch {
+              // Try next repair candidate
+            }
+          }
+          return null;
+        };
+
         const toolCalls: ToolCall[] = [];
         const rawToolCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }> = [];
         for (const [, entry] of Array.from(partialCalls.entries()).sort((a, b) => a[0] - b[0])) {
           if (!entry.name) continue;
-          let args: Record<string, unknown> = {};
-          if (entry.arguments.trim()) {
-            try {
-              const parsed = JSON.parse(entry.arguments) as unknown;
-              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                args = parsed as Record<string, unknown>;
-              } else {
-                continue;
-              }
-            } catch {
-              continue;
-            }
-          }
+          const args = safeParseToolArgs(entry.arguments);
+          if (!args) continue;
           const callId = entry.id || `tc_${Date.now()}_${toolCalls.length}`;
           toolCalls.push({ id: callId, name: entry.name, args });
           rawToolCalls.push({
             id: callId,
             type: 'function',
-            function: { name: entry.name, arguments: entry.arguments || '{}' },
+            function: { name: entry.name, arguments: JSON.stringify(args) },
           });
         }
 
@@ -441,17 +451,21 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         if (!name) continue;
         let args: Record<string, unknown> = {};
         if (typeof tc.function?.arguments === 'string' && tc.function.arguments.trim()) {
-          try {
-            const parsed = JSON.parse(tc.function.arguments) as unknown;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              args = parsed as Record<string, unknown>;
-            } else {
-              throw new Error('Arguments must be a JSON object');
+          const rawA = tc.function.arguments.trim();
+          let parsedObj: Record<string, unknown> | null = null;
+          for (const candidate of [rawA, rawA.replace(/,\s*([}\]])/g, '$1'), `${rawA.replace(/,\s*$/, '')}}`]) {
+            try {
+              const parsed = JSON.parse(candidate) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                parsedObj = parsed as Record<string, unknown>;
+                break;
+              }
+            } catch {
+              // Try next repair
             }
-          } catch {
-            // Skip malformed tool call instead of silently clicking (500, 500)!
-            continue;
           }
+          if (!parsedObj) continue;
+          args = parsedObj;
         }
         toolCalls.push({
           id: tc.id || `tc_${Date.now()}_${toolCalls.length}`,
