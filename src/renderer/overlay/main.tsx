@@ -21,6 +21,7 @@ function OverlayApp() {
       annotations={snap.annotations}
       cursor={snap.cursor}
       cursorStyle={snap.cursorStyle}
+      showCanvasLabels={snap.overlayStyle?.showCanvasLabels}
       pendingConfirmation={snap.pendingConfirmation}
       onResolveConfirmation={(id, decision) => void spaceDive.resolveConfirmation(id, decision)}
       onDismiss={(id) => void spaceDive.dismissAnnotation(id)}

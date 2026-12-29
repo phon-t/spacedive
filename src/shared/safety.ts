@@ -13,7 +13,9 @@ const BUILTIN_RISK_RULES: RiskRule[] = [
     category: 'destructive_file',
     reason: 'This action appears to permanently delete or overwrite files.',
     patterns: [
-      /\b(rm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f)|del\s+\/f|rmdir\s+\/s|remove-item|shred|format\s+[a-z]:|mkfs\.|dd\s+if=)\b/i,
+      // Catch shell delete commands regardless of flags (rm file.txt, rm -rf, del file, rmdir, rd, erase, unlink, Remove-Item, shred, truncate, format, mkfs, dd)
+      /(?:^|[;&|`(]\s*|\bsudo\s+)\s*(rm|del|erase|rmdir|rd|unlink|shred|truncate|remove-item|ri)\b(?:\s+[^\s;&|]+|\s*$)/i,
+      /\b(rm\s+(-[a-z]+|\S+)|del\s+(\/[a-z]|[^\s;&|]+)|rmdir\s+|rd\s+\/[sq]|remove-item\b|shred\b|format\s+[a-z]:|mkfs\.|dd\s+if=|>\s*\/dev\/null\b|mv\s+\S+\s+\/dev\/null)/i,
       /\b(delete\s+permanently|empty\s+trash|empty\s+recycle|erase\s+disk|drop\s+table|truncate\s+table)\b/i,
     ],
     clickOnlyPatterns: [/\b(delete|trash|erase|remove\s+forever|discard)\b/i],
@@ -55,7 +57,7 @@ const BUILTIN_RISK_RULES: RiskRule[] = [
     category: 'system_command',
     reason: 'This action runs a privileged or potentially destructive system command.',
     patterns: [
-      /\b(sudo\s+|pkexec\s+|doas\s+|chmod\s+-r|chown\s+-r|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|powershell(\.exe)?\s+.*-enc|killall|shutdown|reboot|reg\s+delete)\b/i,
+      /\b(sudo\s+|pkexec\s+|doas\s+|chmod\s+-r|chown\s+-r|curl\s+.*\|\s*sh|wget\s+.*\|\s*sh|powershell(\.exe)?\s+.*-enc|kill\s+(-[a-z0-9]+\s+)?\d+|pkill\b|killall\b|taskkill\b|stop-process\b|shutdown\b|reboot\b|poweroff\b|halt\b|reg\s+delete\b|diskpart\b|bcdedit\b|cipher\s+\/w)/i,
     ],
     hotkeySets: [['alt', 'f4'], ['cmd', 'q']],
   },

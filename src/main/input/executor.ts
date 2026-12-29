@@ -72,6 +72,27 @@ export class ActionExecutor {
     }
   }
 
+  getWorkerStatus(): { status: 'ready' | 'warming' | 'idle' | 'error' | 'n/a'; detail?: string } {
+    if ('getWorkerStatus' in this.nativeDriver && typeof this.nativeDriver.getWorkerStatus === 'function') {
+      return (this.nativeDriver as { getWorkerStatus: () => { status: 'ready' | 'warming' | 'idle' | 'error' | 'n/a'; detail?: string } }).getWorkerStatus();
+    }
+    return { status: 'n/a', detail: `Driver: ${this.nativeDriver.name}` };
+  }
+
+  async testWorker(): Promise<{ ok: boolean; status: string; latencyMs: number; message: string }> {
+    if ('testWorker' in this.nativeDriver && typeof this.nativeDriver.testWorker === 'function') {
+      return (this.nativeDriver as { testWorker: () => Promise<{ ok: boolean; status: string; latencyMs: number; message: string }> }).testWorker();
+    }
+    const t0 = Date.now();
+    const ok = await this.nativeDriver.isAvailable();
+    return {
+      ok,
+      status: ok ? 'ready' : 'error',
+      latencyMs: Date.now() - t0,
+      message: ok ? `Backend ${this.nativeDriver.name} available.` : `Backend ${this.nativeDriver.name} unavailable.`,
+    };
+  }
+
   dispose(): void {
     if (this.hideCursorTimer) {
       clearTimeout(this.hideCursorTimer);

@@ -292,6 +292,38 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
     openExternal: async (url) => {
       if (/^https:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     },
+    getDiagnostics: async () => {
+      const active = settings.providers.find((p) => p.id === settings.activeProviderId) ?? settings.providers[0];
+      const fallbacks = settings.providers.filter(
+        (p) =>
+          p.id !== active.id &&
+          !p.supportsRealtimeVoice &&
+          (Boolean(p.apiKey?.trim()) || isLocalUrl(p.baseUrl)),
+      ).length;
+      return {
+        appVersion: '0.2.4',
+        platform: 'win32',
+        arch: 'x64',
+        electronVersion: '34.x (Preview)',
+        activeProviderName: active.name,
+        activeProviderId: active.id,
+        activeModel: active.companionModel || active.model,
+        configuredFallbackCount: fallbacks,
+        inputBackend: 'windows-user32 (preview)',
+        inputWorkerStatus: 'ready',
+        inputWorkerDetail: 'Persistent user32 worker active (preview)',
+        crashLogPath: '%APPDATA%/spacedive/spacedive-crash.log',
+        crashLogTail: `[${new Date().toISOString()}] [INFO] [pid=1042] app-startup | {"version":"0.2.4","platform":"win32"}\n[${new Date().toISOString()}] [INFO] [pid=1042] worker-warmed | {"latencyMs":12}\n`,
+        collectedAt: new Date().toISOString(),
+      };
+    },
+    clearCrashLog: async () => undefined,
+    testInputWorker: async () => ({
+      ok: true,
+      status: 'ready',
+      latencyMs: 12,
+      message: 'Windows user32 worker ready (12ms, preview).',
+    }),
     startSession: async () => {
       if (startedAt === 0) startedAt = Date.now();
       state = inputMode === 'voice' && !muted ? 'listening' : 'paused';
@@ -803,9 +835,9 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emit();
     },
     setOverlayInteractive: async () => undefined,
-    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.2.3' }),
+    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.2.4' }),
     installUpdate: async () => ({ ok: false, message: 'Updates are available in the desktop app.' }),
-    getAppVersion: async () => '0.2.3',
+    getAppVersion: async () => '0.2.4',
     sendAudioChunk: async () => undefined,
     commitAudio: async () => undefined,
     transcribeUtterance: async () => ({ ok: false, error: 'Voice transcription requires the desktop app.' }),

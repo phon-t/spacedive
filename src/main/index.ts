@@ -50,12 +50,27 @@ if (process.platform === 'win32') {
 }
 
 const crashLogger = new CrashLogger(app.getPath('userData'));
-attachProcessCrashHandlers(crashLogger);
+const previousCrash = crashLogger.markStartup();
+attachProcessCrashHandlers(crashLogger, {
+  onFatalCrash: () => {
+    if (!isQuitting && crashLogger.shouldAutoRelaunch()) {
+      crashLogger.log('INFO', 'fatal-auto-relaunch', { pid: process.pid });
+      try {
+        app.relaunch();
+        app.exit(1);
+      } catch {
+        // Fallback if Electron app not yet ready
+      }
+    }
+  },
+});
 crashLogger.log('INFO', 'app-startup', {
   version: app.getVersion(),
   platform: process.platform,
   arch: process.arch,
   electron: process.versions.electron,
+  recoveredFromCrash: Boolean(previousCrash),
+  cleanStartArg: process.argv.includes('--clean-start'),
 });
 
 const hotkeys = new HotkeyManager();
@@ -196,6 +211,14 @@ if (!singleLock) {
       getPhysicalCursor: () => screen.getCursorScreenPoint(),
     });
 
+    const startupSettings = store.getSettings();
+    const cleanStart =
+      process.argv.includes('--clean-start') ||
+      startupSettings.privacy.clearSessionOnLaunch !== false;
+    if (cleanStart) {
+      store.clearSession();
+    }
+
     const loop = new AgentLoop({
       getSettings: () => store.getSettings(),
       updateSettings: (patch) => {
@@ -205,9 +228,10 @@ if (!singleLock) {
       },
       getMemory: () => store.getMemory(),
       addMemory: (text) => store.addMemory(text),
-      loadSession: () => store.loadSession(),
+      loadSession: () => (cleanStart ? null : store.loadSession()),
       saveSession: (session) => store.saveSession(session),
       clearSession: () => store.clearSession(),
+      crashRecoveryNotice: crashLogger.getLastRecoveryNotice(),
       captureFrame: (displayId, modelSpeed, markPoint, dragLine) =>
         captureScreenFrame({
           displayId,
@@ -552,6 +576,41 @@ if (!singleLock) {
       return undefined;
     });
 
+    ipcMain.handle('sd:get-diagnostics', async () => {
+      const cur = store.getSettings();
+      const active = cur.providers.find((p) => p.id === cur.activeProviderId) ?? cur.providers[0];
+      const configuredFallbackCount = cur.providers.filter(
+        (p) =>
+          p.id !== active.id &&
+          !p.supportsRealtimeVoice &&
+          (Boolean(p.apiKey?.trim()) || /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(p.baseUrl)),
+      ).length;
+      const backend = await executor.getBackendName(cur.inputDriver, cur.dryRun);
+      const worker = executor.getWorkerStatus();
+      return {
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        electronVersion: process.versions.electron,
+        activeProviderName: active.name,
+        activeProviderId: active.id,
+        activeModel: active.companionModel || active.model,
+        configuredFallbackCount,
+        inputBackend: backend,
+        inputWorkerStatus: worker.status,
+        inputWorkerDetail: worker.detail,
+        crashLogPath: crashLogger.getPath(),
+        crashLogTail: crashLogger.readTail(24_000),
+        lastCrashNotice: crashLogger.getLastRecoveryNotice(),
+        collectedAt: new Date().toISOString(),
+      };
+    });
+    ipcMain.handle('sd:clear-crash-log', () => {
+      crashLogger.clearLog();
+      loop.clearCrashRecoveryNotice();
+    });
+    ipcMain.handle('sd:test-input-worker', () => executor.testWorker());
+
     ipcMain.handle('sd:check-updates', () => updater.checkForUpdates());
     ipcMain.handle('sd:install-update', () => updater.downloadAndInstall());
     ipcMain.handle('sd:get-app-version', () => updater.getCurrentVersion());
@@ -629,8 +688,8 @@ if (!singleLock) {
     });
     ipcMain.handle('sd:set-hud-expanded', (_e, expanded: boolean) => {
       if (alive(hudWin)) {
-        resizeHudHeight(hudWin, expanded ? 480 : 104);
-        if (!expanded && supportsPointerForwarding()) {
+        resizeHudHeight(hudWin, expanded ? 480 : 148);
+        if (supportsPointerForwarding()) {
           hudWin.setIgnoreMouseEvents(false);
         }
       }
@@ -709,7 +768,38 @@ if (!singleLock) {
     });
 
     app.on('child-process-gone', (_ev, details) => {
-      crashLogger.log('WARN', 'child-process-gone', details);
+      const severe =
+        details.type === 'GPU' ||
+        details.reason === 'oom' ||
+        details.reason === 'crashed' ||
+        details.reason === 'killed';
+      crashLogger.log(severe ? 'FATAL' : 'WARN', 'child-process-gone', details);
+      if (severe && !isQuitting) {
+        crashLogger.recordCrashBreadcrumb(`child-process-gone:${details.type}`, {
+          exitCode: details.exitCode,
+          detail: details,
+        });
+        loop.setCrashRecoveryNotice(
+          `Recovered from ${details.type} process exit (${details.reason}, code=${details.exitCode}). Check Settings → Diagnostics for crash logs.`,
+        );
+      }
+    });
+
+    app.on('render-process-gone', (_ev, _wc, details) => {
+      if (details.reason === 'clean-exit') return;
+      crashLogger.log('FATAL', 'app-render-process-gone', {
+        reason: details.reason,
+        exitCode: details.exitCode,
+      });
+      crashLogger.recordCrashBreadcrumb('render-process-gone', {
+        exitCode: details.exitCode,
+        detail: details,
+      });
+      if (!isQuitting) {
+        loop.setCrashRecoveryNotice(
+          `Recovered from renderer crash (${details.reason}, code=${details.exitCode}). Check Settings → Diagnostics for logs.`,
+        );
+      }
     });
 
     app.on('before-quit', () => {
@@ -719,6 +809,7 @@ if (!singleLock) {
 
     app.on('will-quit', () => {
       crashLogger.log('INFO', 'will-quit');
+      crashLogger.markCleanExit();
       isQuitting = true;
       hotkeys.unregisterAll();
       if (tray && !tray.isDestroyed()) tray.destroy();

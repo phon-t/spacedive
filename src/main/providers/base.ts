@@ -25,6 +25,8 @@ export interface AgentTurnRequest {
   tools: ToolSchema[];
   modelSpeed: ModelSpeed;
   signal: AbortSignal;
+  /** Optional token streaming callback for live HUD responses. */
+  onTextDelta?: (delta: string) => void;
 }
 
 export interface TokenUsage {

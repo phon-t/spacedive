@@ -16,6 +16,7 @@ import type {
   CursorShape,
   CursorSize,
   CursorStyle,
+  DiagnosticsInfo,
   DisplayInfo,
   HudAppearance,
   HudCornerStyle,
@@ -35,6 +36,7 @@ import type {
   UpdateProgress,
 } from '@shared/types';
 import {
+  Activity,
   Brain,
   CheckCircle2,
   Command,
@@ -63,7 +65,7 @@ import { applyTheme } from '../lib/theme';
 import { CursorPreviewPad } from '../overlay/VirtualCursor';
 import { OnboardingWizard } from './OnboardingWizard';
 
-type TabId = 'providers' | 'mascot' | 'appearance' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'privacy';
+type TabId = 'providers' | 'mascot' | 'appearance' | 'workflows' | 'speed' | 'safety' | 'instructions' | 'diagnostics' | 'privacy';
 
 const CURSOR_SHAPES: Array<{ id: CursorShape; label: string }> = [
   { id: 'skydive', label: 'Skydive' },
@@ -96,7 +98,11 @@ export function SettingsApp() {
   const [newKeyword, setNewKeyword] = useState('');
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
-  const [appVersion, setAppVersion] = useState<string>('0.2.3');
+  const [appVersion, setAppVersion] = useState<string>('0.2.4');
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null);
+  const [micStatus, setMicStatus] = useState<string>('Checking…');
+  const [workerTestResult, setWorkerTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingWorker, setTestingWorker] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -113,13 +119,35 @@ export function SettingsApp() {
   const accentPreset: AccentPreset = settings?.accentPreset ?? 'monochrome';
   useEffect(() => applyTheme(themeMode, accentPreset), [themeMode, accentPreset]);
 
+  const refreshDiagnostics = async () => {
+    try {
+      if (spaceDive.getDiagnostics) {
+        const d = await spaceDive.getDiagnostics();
+        setDiagnostics(d);
+      }
+    } catch {
+      // Non-fatal in preview environments
+    }
+    try {
+      if (navigator.mediaDevices?.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const mics = devices.filter((d) => d.kind === 'audioinput');
+        setMicStatus(mics.length > 0 ? `Ready (${mics.length} input${mics.length === 1 ? '' : 's'})` : 'No microphone detected');
+      } else {
+        setMicStatus('Unavailable in this environment');
+      }
+    } catch {
+      setMicStatus('Permission needed or unavailable');
+    }
+  };
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const forceWizard = params.get('onboarding') === '1';
     const initialTab = params.get('tab') as TabId | null;
     if (
       initialTab &&
-      ['providers', 'mascot', 'appearance', 'workflows', 'speed', 'safety', 'instructions', 'privacy'].includes(initialTab)
+      ['providers', 'mascot', 'appearance', 'workflows', 'speed', 'safety', 'instructions', 'diagnostics', 'privacy'].includes(initialTab)
     ) {
       setTab(initialTab);
     }
@@ -136,6 +164,7 @@ export function SettingsApp() {
     void spaceDive.getPermissions().then(setPermissions);
     void spaceDive.listDisplays().then(setDisplays);
     void spaceDive.getAppVersion().then(setAppVersion);
+    void refreshDiagnostics();
 
     const offProgress = spaceDive.onUpdateProgress((p) => setUpdateProgress(p));
     const offSettings = spaceDive.onSettings((s) => {
@@ -348,6 +377,7 @@ export function SettingsApp() {
     {
       heading: 'System',
       items: [
+        { id: 'diagnostics', label: 'Diagnostics', icon: <Activity size={14} strokeWidth={1.75} /> },
         { id: 'privacy', label: 'Privacy & Updates', icon: <Lock size={14} strokeWidth={1.75} /> },
       ],
     },
@@ -1223,6 +1253,21 @@ export function SettingsApp() {
                   />
                 </label>
               </div>
+              <label className="st-toggle" style={{ marginTop: 14 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.overlayStyle.showCanvasLabels)}
+                  onChange={(e) =>
+                    void commit({
+                      overlayStyle: {
+                        ...settings.overlayStyle,
+                        showCanvasLabels: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                <span>Show element labels on draw_canvas illustrations (off by default so portrait faces stay clean)</span>
+              </label>
             </div>
           </section>
         )}
@@ -1655,12 +1700,171 @@ export function SettingsApp() {
           </section>
         )}
 
+        {/* DIAGNOSTICS TAB */}
+        {tab === 'diagnostics' && (
+          <section className="st-section">
+            <header className="st-head">
+              <div>
+                <h1>Diagnostics &amp; Crash Logs</h1>
+                <p>Live runtime health, input worker status, microphone availability, and exportable crash logs.</p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="st-btn"
+                  onClick={() => void refreshDiagnostics()}
+                >
+                  <RefreshCw size={13} strokeWidth={1.75} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  className="st-btn accent"
+                  onClick={() => {
+                    const active = settings.providers.find((p) => p.id === settings.activeProviderId) ?? settings.providers[0];
+                    const lines = [
+                      `SpaceDive Diagnostics Report`,
+                      `Collected: ${new Date().toISOString()}`,
+                      `Version: v${diagnostics?.appVersion ?? appVersion}`,
+                      `Platform: ${diagnostics?.platform ?? permissions?.platform ?? 'unknown'} (${diagnostics?.arch ?? 'unknown'})`,
+                      `Electron: ${diagnostics?.electronVersion ?? 'unknown'}`,
+                      `Active Provider: ${diagnostics?.activeProviderName ?? active.name} (${diagnostics?.activeProviderId ?? active.id})`,
+                      `Active Model: ${diagnostics?.activeModel ?? (active.companionModel || active.model)}`,
+                      `Configured Fallbacks: ${diagnostics?.configuredFallbackCount ?? 0}`,
+                      `Input Backend: ${diagnostics?.inputBackend ?? permissions?.inputBackend ?? 'unknown'}`,
+                      `Windows Input Worker: ${diagnostics?.inputWorkerStatus ?? 'n/a'} — ${diagnostics?.inputWorkerDetail ?? ''}`,
+                      `Microphone: ${micStatus}`,
+                      `Crash Log Path: ${diagnostics?.crashLogPath ?? 'n/a'}`,
+                      '',
+                      '--- CRASH LOG ---',
+                      diagnostics?.crashLogTail || '(no crash log entries)',
+                    ];
+                    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `spacedive-diagnostics-${diagnostics?.appVersion ?? appVersion}.txt`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    flashSaved('Exported diagnostics');
+                  }}
+                >
+                  <Download size={13} strokeWidth={1.75} />
+                  Export Logs
+                </button>
+              </div>
+            </header>
+
+            {diagnostics?.lastCrashNotice && (
+              <div className="st-diag-alert" role="alert">
+                {diagnostics.lastCrashNotice}
+              </div>
+            )}
+
+            <div className="st-group">
+              <h2>Runtime &amp; Provider Health</h2>
+              <div className="st-diag-grid">
+                <div>
+                  <span className="st-diag-label">App Version</span>
+                  <strong className="mono">v{diagnostics?.appVersion ?? appVersion}</strong>
+                </div>
+                <div>
+                  <span className="st-diag-label">Active Provider</span>
+                  <strong>{diagnostics?.activeProviderName ?? selectedProvider.name}</strong>
+                </div>
+                <div>
+                  <span className="st-diag-label">Active Model</span>
+                  <strong className="mono">{diagnostics?.activeModel ?? (selectedProvider.companionModel || selectedProvider.model || '—')}</strong>
+                </div>
+                <div>
+                  <span className="st-diag-label">Fallback Chain</span>
+                  <strong className="mono">{diagnostics?.configuredFallbackCount ?? 0} backup{(diagnostics?.configuredFallbackCount ?? 0) === 1 ? '' : 's'}</strong>
+                </div>
+                <div>
+                  <span className="st-diag-label">Microphone</span>
+                  <strong>{micStatus}</strong>
+                </div>
+                <div>
+                  <span className="st-diag-label">Input Backend</span>
+                  <strong className="mono">{diagnostics?.inputBackend ?? permissions?.inputBackend ?? 'auto'}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="st-group">
+              <div className="st-editor-head">
+                <h2>Input Worker (Windows)</h2>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className={`st-diag-status ${diagnostics?.inputWorkerStatus ?? 'idle'}`}>
+                    {diagnostics?.inputWorkerStatus ?? 'idle'}
+                  </span>
+                  <button
+                    type="button"
+                    className="st-btn"
+                    disabled={testingWorker}
+                    onClick={async () => {
+                      if (!spaceDive.testInputWorker) return;
+                      setTestingWorker(true);
+                      try {
+                        const res = await spaceDive.testInputWorker();
+                        setWorkerTestResult({ ok: res.ok, message: res.message });
+                        await refreshDiagnostics();
+                      } finally {
+                        setTestingWorker(false);
+                      }
+                    }}
+                  >
+                    {testingWorker ? 'Testing…' : 'Test Worker'}
+                  </button>
+                </div>
+              </div>
+              <p className="st-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+                {workerTestResult?.message ?? diagnostics?.inputWorkerDetail ?? 'Persistent user32 P/Invoke worker executes sub-15ms desktop clicks and smooth strokes.'}
+              </p>
+            </div>
+
+            <div className="st-group">
+              <div className="st-editor-head">
+                <h2>Crash Log Viewer</h2>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="st-btn ghost"
+                    onClick={() => void refreshDiagnostics()}
+                  >
+                    Reload
+                  </button>
+                  <button
+                    type="button"
+                    className="st-btn ghost danger"
+                    onClick={async () => {
+                      await spaceDive.clearCrashLog?.();
+                      await refreshDiagnostics();
+                      flashSaved('Crash log cleared');
+                    }}
+                  >
+                    Clear Log
+                  </button>
+                </div>
+              </div>
+              {diagnostics?.crashLogPath && (
+                <div className="st-hint mono" style={{ marginTop: 4 }}>
+                  {diagnostics.crashLogPath}
+                </div>
+              )}
+              <pre className="st-log-viewer mono" aria-label="Crash log viewer">
+                {diagnostics?.crashLogTail?.trim() || 'No crash log entries recorded.'}
+              </pre>
+            </div>
+          </section>
+        )}
+
         {/* SYSTEM & PRIVACY TAB */}
         {tab === 'privacy' && (
           <section className="st-section">
             <header className="st-head">
               <div>
-                <h1>System Diagnostics &amp; Privacy</h1>
+                <h1>Privacy &amp; Updates</h1>
                 <p>Screenshots and microphone audio stay strictly in transient RAM and are never saved to disk.</p>
               </div>
             </header>
@@ -1705,7 +1909,23 @@ export function SettingsApp() {
             )}
 
             <div className="st-group">
-              <h2>Display &amp; Capture Protection</h2>
+              <h2>Session &amp; Display Protection</h2>
+              <label className="st-toggle" style={{ marginBottom: 14 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.privacy.clearSessionOnLaunch !== false}
+                  onChange={(e) =>
+                    void commit({
+                      privacy: {
+                        ...settings.privacy,
+                        clearSessionOnLaunch: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                <span>Clean start on launch — clear previous session transcript &amp; history every time SpaceDive starts</span>
+              </label>
+
               <label className="st-field" style={{ maxWidth: 360 }}>
                 <span>Target Display</span>
                 <select

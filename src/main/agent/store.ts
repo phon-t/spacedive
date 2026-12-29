@@ -103,79 +103,89 @@ export class SpaceDiveStore {
   private load(): void {
     try {
       if (!existsSync(this.filePath)) return;
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedShape>;
-      if (raw.settings) {
-        const removedProviderIds = Array.isArray(raw.settings.removedProviderIds)
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedShape> & Partial<SpaceDiveSettings>;
+      const rawSettings: Partial<SpaceDiveSettings> | undefined =
+        raw.settings && typeof raw.settings === 'object'
+          ? raw.settings
+          : Array.isArray(raw.providers) || typeof raw.activeProviderId === 'string'
+            ? raw
+            : undefined;
+      if (rawSettings) {
+        const removedProviderIds = Array.isArray(rawSettings.removedProviderIds)
           ? Array.from(
               new Set(
-                raw.settings.removedProviderIds.filter((id): id is string => typeof id === 'string'),
+                rawSettings.removedProviderIds.filter((id): id is string => typeof id === 'string'),
               ),
             )
           : [];
-        const providers = this.mergeProviders(raw.settings.providers, removedProviderIds);
+        const providers = this.mergeProviders(rawSettings.providers, removedProviderIds);
         const activeProviderId =
-          providers.some((p) => p.id === raw.settings?.activeProviderId)
-            ? raw.settings!.activeProviderId!
+          providers.some((p) => p.id === rawSettings.activeProviderId)
+            ? rawSettings.activeProviderId!
             : providers[0].id;
         const fallbackProviderId =
-          raw.settings.fallbackProviderId &&
-          raw.settings.fallbackProviderId !== activeProviderId &&
-          providers.some((p) => p.id === raw.settings?.fallbackProviderId)
-            ? raw.settings.fallbackProviderId
+          rawSettings.fallbackProviderId &&
+          rawSettings.fallbackProviderId !== activeProviderId &&
+          providers.some((p) => p.id === rawSettings.fallbackProviderId)
+            ? rawSettings.fallbackProviderId
             : undefined;
 
         this.settings = {
           ...structuredClone(DEFAULT_SETTINGS),
-          ...raw.settings,
+          ...rawSettings,
           providers,
           removedProviderIds,
           activeProviderId,
           fallbackProviderId,
-          overlayStyle: { ...DEFAULT_SETTINGS.overlayStyle, ...(raw.settings.overlayStyle ?? {}) },
-          hotkeys: { ...DEFAULT_SETTINGS.hotkeys, ...(raw.settings.hotkeys ?? {}) },
+          overlayStyle: { ...DEFAULT_SETTINGS.overlayStyle, ...(rawSettings.overlayStyle ?? {}) },
+          hotkeys: { ...DEFAULT_SETTINGS.hotkeys, ...(rawSettings.hotkeys ?? {}) },
           safety: {
             ...DEFAULT_SETTINGS.safety,
-            ...(raw.settings.safety ?? {}),
-            humanInputPriority: raw.settings.safety?.mouseTakeoverOffV2Applied
-              ? Boolean(raw.settings.safety.humanInputPriority)
+            ...(rawSettings.safety ?? {}),
+            humanInputPriority: rawSettings.safety?.mouseTakeoverOffV2Applied
+              ? Boolean(rawSettings.safety.humanInputPriority)
               : false,
             mouseTakeoverOffV2Applied: true,
-            confirmTimeoutSec: raw.settings.safety?.confirmNoTimeoutV2Applied
-              ? (typeof raw.settings.safety.confirmTimeoutSec === 'number'
-                  ? raw.settings.safety.confirmTimeoutSec
+            confirmTimeoutSec: rawSettings.safety?.confirmNoTimeoutV2Applied
+              ? (typeof rawSettings.safety.confirmTimeoutSec === 'number'
+                  ? rawSettings.safety.confirmTimeoutSec
                   : 0)
-              : (raw.settings.safety?.confirmTimeoutSec === 30
+              : (rawSettings.safety?.confirmTimeoutSec === 30
                   ? 0
-                  : (raw.settings.safety?.confirmTimeoutSec ?? 0)),
+                  : (rawSettings.safety?.confirmTimeoutSec ?? 0)),
             confirmNoTimeoutV2Applied: true,
             sessionAllowedCategories: [],
           },
           usage: {
             ...DEFAULT_SETTINGS.usage,
-            ...(raw.settings.usage ?? {}),
-            maxStepsPerTask: raw.settings.usage?.unlimitedTaskStepsV2Applied
-              ? (typeof raw.settings.usage.maxStepsPerTask === 'number'
-                  ? raw.settings.usage.maxStepsPerTask
+            ...(rawSettings.usage ?? {}),
+            maxStepsPerTask: rawSettings.usage?.unlimitedTaskStepsV2Applied
+              ? (typeof rawSettings.usage.maxStepsPerTask === 'number'
+                  ? rawSettings.usage.maxStepsPerTask
                   : 0)
-              : (raw.settings.usage?.maxStepsPerTask === 40
+              : (rawSettings.usage?.maxStepsPerTask === 40
                   ? 0
-                  : (raw.settings.usage?.maxStepsPerTask ?? 0)),
+                  : (rawSettings.usage?.maxStepsPerTask ?? 0)),
             unlimitedTaskStepsV2Applied: true,
           },
           privacy: {
             ...DEFAULT_SETTINGS.privacy,
-            ...(raw.settings.privacy ?? {}),
-            excludeOverlayFromCapture: raw.settings.privacy?.screenShareDefaultV2Applied
-              ? Boolean(raw.settings.privacy.excludeOverlayFromCapture)
+            ...(rawSettings.privacy ?? {}),
+            clearSessionOnLaunch:
+              typeof rawSettings.privacy?.clearSessionOnLaunch === 'boolean'
+                ? rawSettings.privacy.clearSessionOnLaunch
+                : (DEFAULT_SETTINGS.privacy.clearSessionOnLaunch ?? true),
+            excludeOverlayFromCapture: rawSettings.privacy?.screenShareDefaultV2Applied
+              ? Boolean(rawSettings.privacy.excludeOverlayFromCapture)
               : false,
             screenShareDefaultV2Applied: true,
           },
-          cursorStyle: { ...DEFAULT_SETTINGS.cursorStyle!, ...(raw.settings.cursorStyle ?? {}) },
-          hudAppearance: { ...DEFAULT_SETTINGS.hudAppearance!, ...(raw.settings.hudAppearance ?? {}) },
-          mascot: { ...DEFAULT_SETTINGS.mascot!, ...(raw.settings.mascot ?? {}) },
-          accentPreset: raw.settings.accentPreset ?? DEFAULT_SETTINGS.accentPreset,
+          cursorStyle: { ...DEFAULT_SETTINGS.cursorStyle!, ...(rawSettings.cursorStyle ?? {}) },
+          hudAppearance: { ...DEFAULT_SETTINGS.hudAppearance!, ...(rawSettings.hudAppearance ?? {}) },
+          mascot: { ...DEFAULT_SETTINGS.mascot!, ...(rawSettings.mascot ?? {}) },
+          accentPreset: rawSettings.accentPreset ?? DEFAULT_SETTINGS.accentPreset,
           // Existing users upgrading from earlier versions skip the first-run wizard automatically.
-          onboardingComplete: raw.settings.onboardingComplete ?? true,
+          onboardingComplete: rawSettings.onboardingComplete ?? true,
         };
       }
       if (Array.isArray(raw.memory)) {
@@ -199,7 +209,10 @@ export class SpaceDiveStore {
   private applyEnvOverlay(s: SpaceDiveSettings): SpaceDiveSettings {
     const out = structuredClone(s);
     for (const p of out.providers) {
-      if (p.apiKey.trim()) continue;
+      if ((p.apiKey ?? '').trim()) {
+        p.apiKeyFromEnv = false;
+        continue;
+      }
       let envVal = process.env[ENV_KEY_MAP[p.id] ?? ''];
       if (!envVal && (p.id === 'gemini-rest' || p.id === 'gemini-live')) {
         envVal = process.env.GOOGLE_API_KEY;
@@ -211,7 +224,7 @@ export class SpaceDiveStore {
     }
     if (process.env.OLLAMA_BASE_URL) {
       const ollama = out.providers.find((p) => p.id === 'ollama-local');
-      if (ollama && !ollama.baseUrl.includes(process.env.OLLAMA_BASE_URL)) {
+      if (ollama && typeof ollama.baseUrl === 'string' && !ollama.baseUrl.includes(process.env.OLLAMA_BASE_URL)) {
         const b = process.env.OLLAMA_BASE_URL.replace(/\/+$/, '');
         ollama.baseUrl = /\/v1$/i.test(b) ? b : `${b}/v1`;
       }
@@ -225,7 +238,7 @@ export class SpaceDiveStore {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const sanitizedProviders = this.settings.providers.map((p) => ({
         ...p,
-        apiKey: p.apiKeyFromEnv ? '' : p.apiKey,
+        apiKey: p.apiKeyFromEnv ? '' : (typeof p.apiKey === 'string' ? p.apiKey : ''),
         apiKeyFromEnv: undefined,
       }));
       const data: PersistedShape = {
@@ -255,14 +268,27 @@ export class SpaceDiveStore {
 
   updateSettings(patch: Partial<SpaceDiveSettings>): SpaceDiveSettings {
     const prevSettings = this.settings;
-    // Only persist session-scoped flags in memory; strip env-injected keys before saving.
+    const prevById = new Map(this.settings.providers.map((p) => [p.id, p]));
+    // Preserve persisted disk keys if an incoming provider object carries apiKeyFromEnv=true
+    // (never wipe an existing saved apiKey when editing another provider or setting!).
     const hasProvidersPatch = Array.isArray(patch.providers) && patch.providers.length > 0;
     const incomingProviders = hasProvidersPatch
-      ? patch.providers!.map((p) => ({
-          ...p,
-          apiKey: p.apiKeyFromEnv ? '' : (p.apiKey ?? ''),
-          apiKeyFromEnv: undefined,
-        }))
+      ? patch.providers!.map((p) => {
+          const prevDiskKey = prevById.get(p.id)?.apiKey ?? '';
+          const envKey = (
+            process.env[ENV_KEY_MAP[p.id] ?? ''] ||
+            ((p.id === 'gemini-rest' || p.id === 'gemini-live') ? process.env.GOOGLE_API_KEY : undefined) ||
+            ''
+          ).trim();
+          const incomingKey = typeof p.apiKey === 'string' ? p.apiKey : '';
+          // Only strip the key if it is genuinely an ephemeral env-injected key AND there was no saved disk key.
+          const isPureEnvOverlay = Boolean(p.apiKeyFromEnv) && (!incomingKey.trim() || incomingKey.trim() === envKey);
+          return {
+            ...p,
+            apiKey: isPureEnvOverlay ? prevDiskKey : incomingKey,
+            apiKeyFromEnv: undefined,
+          };
+        })
       : this.settings.providers;
 
     // Track deliberate provider deletions so deleted built-in presets stay gone after restart.

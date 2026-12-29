@@ -221,6 +221,11 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
       }
     }
 
+    const wantStream = Boolean(req.onTextDelta);
+    if (wantStream) {
+      body.stream = true;
+    }
+
     const url = joinUrl(this.profile.baseUrl, '/chat/completions');
     const timeout = combineAbortWithTimeout(req.signal, resolveRequestTimeoutMs(this.profile));
 
@@ -269,6 +274,10 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
           compat.avoidToolChoice = true;
           patched = true;
         }
+        if (/stream/i.test(errBody) && 'stream' in body) {
+          delete body.stream;
+          patched = true;
+        }
         if (patched) {
           res = await providerFetch(url, {
             method: 'POST',
@@ -284,6 +293,116 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         throw new Error(extractErrorMessage(errText, res.status, res.statusText));
+      }
+
+      const contentType = res.headers.get('content-type') ?? '';
+      if (body.stream && contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = '';
+        let fullText = '';
+        let fullReasoning = '';
+        let finishReason = '';
+        let usage: { inputTokens: number; outputTokens: number } | undefined;
+        const partialCalls = new Map<number, { id: string; name: string; arguments: string }>();
+
+        const handleSseLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) return;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') return;
+          try {
+            const chunk = JSON.parse(payload) as {
+              choices?: Array<{
+                finish_reason?: string | null;
+                delta?: {
+                  content?: string | null;
+                  reasoning_content?: string | null;
+                  tool_calls?: Array<{
+                    index?: number;
+                    id?: string;
+                    function?: { name?: string; arguments?: string };
+                  }>;
+                };
+              }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
+            if (
+              typeof chunk.usage?.prompt_tokens === 'number' &&
+              typeof chunk.usage?.completion_tokens === 'number'
+            ) {
+              usage = {
+                inputTokens: chunk.usage.prompt_tokens,
+                outputTokens: chunk.usage.completion_tokens,
+              };
+            }
+            const choice = chunk.choices?.[0];
+            if (choice?.finish_reason) finishReason = choice.finish_reason;
+            const delta = choice?.delta;
+            if (typeof delta?.content === 'string' && delta.content.length > 0) {
+              fullText += delta.content;
+              req.onTextDelta?.(delta.content);
+            }
+            if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+              fullReasoning += delta.reasoning_content;
+            }
+            for (const tc of delta?.tool_calls ?? []) {
+              const idx = typeof tc.index === 'number' ? tc.index : partialCalls.size;
+              const entry = partialCalls.get(idx) ?? { id: '', name: '', arguments: '' };
+              if (tc.id) entry.id = tc.id;
+              if (tc.function?.name) entry.name += tc.function.name;
+              if (tc.function?.arguments) entry.arguments += tc.function.arguments;
+              partialCalls.set(idx, entry);
+            }
+          } catch {
+            // Skip malformed SSE frame
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split(/\r?\n/);
+          sseBuf = lines.pop() ?? '';
+          for (const l of lines) handleSseLine(l);
+        }
+        if (sseBuf.trim()) handleSseLine(sseBuf);
+
+        const toolCalls: ToolCall[] = [];
+        const rawToolCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }> = [];
+        for (const [, entry] of Array.from(partialCalls.entries()).sort((a, b) => a[0] - b[0])) {
+          if (!entry.name) continue;
+          let args: Record<string, unknown> = {};
+          if (entry.arguments.trim()) {
+            try {
+              const parsed = JSON.parse(entry.arguments) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                args = parsed as Record<string, unknown>;
+              } else {
+                continue;
+              }
+            } catch {
+              continue;
+            }
+          }
+          const callId = entry.id || `tc_${Date.now()}_${toolCalls.length}`;
+          toolCalls.push({ id: callId, name: entry.name, args });
+          rawToolCalls.push({
+            id: callId,
+            type: 'function',
+            function: { name: entry.name, arguments: entry.arguments || '{}' },
+          });
+        }
+
+        const rawAssistant: Record<string, unknown> = {
+          role: 'assistant',
+          content: fullText || null,
+        };
+        if (fullReasoning) rawAssistant.reasoning_content = fullReasoning;
+        if (rawToolCalls.length > 0) rawAssistant.tool_calls = rawToolCalls;
+        const truncated = finishReason === 'length' && toolCalls.length === 0;
+        return { text: fullText.trim(), toolCalls, rawAssistant, usage, truncated };
       }
 
       const data = await parseJsonSafe<{
@@ -311,6 +430,9 @@ export class OpenAICompatibleAdapter implements TurnModelAdapter {
         text = choiceMsg.content;
       } else if (Array.isArray(choiceMsg?.content)) {
         text = choiceMsg.content.map((p) => p.text ?? '').join('');
+      }
+      if (text && req.onTextDelta) {
+        req.onTextDelta(text);
       }
 
       const toolCalls: ToolCall[] = [];

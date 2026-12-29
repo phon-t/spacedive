@@ -71,6 +71,8 @@ export interface OverlayStyle {
   fontSize: number;
   fontFamily?: OverlayFontFamily;
   fontWeight?: OverlayFontWeight;
+  /** When true, show optional element labels on draw_canvas illustrations (default false so portrait faces stay clean). */
+  showCanvasLabels?: boolean;
 }
 
 export type CursorShape = 'skydive' | 'arrow' | 'dot' | 'crosshair' | 'ring';
@@ -168,6 +170,8 @@ export interface PrivacyConfig {
   ephemeralMediaOnly: boolean;
   /** Keep text transcript in memory only for the current session. */
   saveTranscriptHistory: boolean;
+  /** Start every app launch with a clean empty session instead of restoring prior session history. */
+  clearSessionOnLaunch?: boolean;
   /** Exclude SpaceDive overlay windows from screen shares/recordings (default false; SpaceDive always hides itself for its own AI screenshots). */
   excludeOverlayFromCapture: boolean;
   /** Internal one-time migration marker for switching default screen-share visibility to visible. */
@@ -295,6 +299,8 @@ export interface OverlayAnnotation {
   iconName?: string;
   text?: string;
   label?: string;
+  /** Controls whether optional element labels are rendered visually on draw_canvas elements (default false). */
+  showLabel?: boolean;
   /** Floating glass badge/scoreboard value & subtitle (e.g. score "0" -> "1"). */
   badgeValue?: string;
   badgeSubtitle?: string;
@@ -408,6 +414,8 @@ export interface SessionSnapshot {
   muted: boolean;
   speaking: boolean;
   activeProviderName: string;
+  /** Display label of the provider that actually answered the latest turn (shows failover cleanly). */
+  activeProviderAnswered?: string;
   activeModel: string;
   isRealtime: boolean;
   actionSpeed: ActionSpeed;
@@ -416,6 +424,13 @@ export interface SessionSnapshot {
   taskStepCount?: number;
   taskStepLimit?: number;
   taskCapReached?: boolean;
+  /** Active step number (1-indexed) and start timestamp for live elapsed timer. */
+  activeStepNumber?: number;
+  stepStartedAt?: number;
+  /** Live partial text streamed from the model before the full turn completes. */
+  streamingText?: string;
+  /** Notice displayed when SpaceDive recovered from an unclean previous exit or process crash. */
+  crashRecoveryNotice?: string;
   canResume?: boolean;
   queuedPrompt?: string;
   elapsedSec: number;
@@ -530,6 +545,24 @@ export interface UpdateProgress {
   totalBytes?: number;
 }
 
+export interface DiagnosticsInfo {
+  appVersion: string;
+  platform: string;
+  arch: string;
+  electronVersion: string;
+  activeProviderName: string;
+  activeProviderId: string;
+  activeModel: string;
+  configuredFallbackCount: number;
+  inputBackend: string;
+  inputWorkerStatus: 'ready' | 'warming' | 'idle' | 'error' | 'n/a';
+  inputWorkerDetail?: string;
+  crashLogPath: string;
+  crashLogTail: string;
+  lastCrashNotice?: string;
+  collectedAt: string;
+}
+
 export interface SpaceDiveAPI {
   // State & settings
   getSnapshot(): Promise<SessionSnapshot>;
@@ -540,6 +573,11 @@ export interface SpaceDiveAPI {
   getPermissions(): Promise<PermissionStatus>;
   openPermissionSettings(target: 'screen' | 'accessibility' | 'mic'): Promise<void>;
   openExternal(url: string): Promise<void>;
+
+  // Diagnostics & crash logs
+  getDiagnostics?(): Promise<DiagnosticsInfo>;
+  clearCrashLog?(): Promise<void>;
+  testInputWorker?(): Promise<{ ok: boolean; status: string; latencyMs: number; message: string }>;
 
   // App updates
   checkForUpdates(): Promise<UpdateCheckResult>;

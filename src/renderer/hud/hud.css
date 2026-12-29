@@ -27,11 +27,13 @@
   color: var(--text-primary);
   font-size: 13px;
   -webkit-app-region: no-drag;
-  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sd-hud-shell.bar-logo {
   width: auto;
+  padding: 2px 10px 6px;
+  border-radius: 24px;
 }
 
 .sd-hud-shell.bar-open > .sd-hud-bar,
@@ -235,18 +237,23 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: min(320px, calc(100vw - 24px));
-  padding: 4px 7px 4px 11px;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 4px 6px 4px 11px;
   border-radius: 999px;
   background: var(--bg-hud);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card), var(--specular-top);
   font-size: 11.5px;
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--text-primary);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s ease, box-shadow 0.18s ease, opacity 0.16s ease;
+}
+
+.sd-step-pill:hover {
+  border-color: var(--border-strong);
 }
 
 .sd-step-pill.state-idle,
@@ -259,6 +266,32 @@
   color: var(--status-danger);
 }
 
+.sd-step-timer {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  letter-spacing: -0.02em;
+}
+
+.sd-step-provider-chip {
+  font-size: 10px;
+  font-weight: 550;
+  color: var(--text-muted);
+  background: var(--bg-input-box);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  max-width: 96px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .sd-step-text {
   white-space: nowrap;
   overflow: hidden;
@@ -266,10 +299,12 @@
   min-width: 0;
 }
 
+/* Crisp icon-only Stop button (clearly visible in whisper pill and top bar) */
 .sd-step-stop,
 .sd-bar-stop-pill {
-  height: 21px;
-  padding: 0 8px 0 6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border-radius: 999px;
   border: 1px solid var(--status-danger-border);
   background: var(--status-danger-soft);
@@ -277,17 +312,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
   flex-shrink: 0;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  cursor: pointer;
+  transition: background 0.14s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease, border-color 0.14s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.14s ease;
 }
 
 .sd-bar-stop-pill {
-  height: 24px;
-  padding: 0 9px 0 7px;
+  width: 26px;
+  height: 26px;
 }
 
 .sd-step-stop:hover,
@@ -295,11 +327,18 @@
   background: var(--status-danger);
   border-color: var(--status-danger);
   color: #ffffff;
+  transform: scale(1.06);
+  box-shadow: 0 2px 10px rgba(239, 68, 68, 0.32);
+}
+
+.sd-step-stop:active,
+.sd-bar-stop-pill:active {
+  transform: scale(0.95);
 }
 
 .sd-step-expand {
-  width: 21px;
-  height: 21px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
   border: none;
   background: transparent;
@@ -309,12 +348,14 @@
   justify-content: center;
   padding: 0;
   flex-shrink: 0;
-  transition: background 0.12s ease, color 0.12s ease;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sd-step-expand:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+  transform: scale(1.06);
 }
 
 .sd-step-pill > button:not(.sd-step-stop):not(.sd-step-expand) {
@@ -326,6 +367,46 @@
   background: transparent;
   color: var(--text-primary);
   flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.sd-step-pill > button:not(.sd-step-stop):not(.sd-step-expand):hover {
+  background: var(--bg-hover);
+}
+
+.sd-crash-banner {
+  width: 100%;
+  max-width: min(380px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--status-danger-soft);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger);
+  font-size: 11px;
+  line-height: 1.35;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.sd-crash-banner button {
+  flex-shrink: 0;
+  border: 1px solid var(--status-danger-border);
+  background: transparent;
+  color: var(--status-danger);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sd-crash-banner button:hover {
+  background: var(--status-danger);
+  color: #ffffff;
 }
 
 .sd-drawer-settings-btn {

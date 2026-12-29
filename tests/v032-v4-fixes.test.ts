@@ -390,13 +390,13 @@ describe('SpaceDive v4 Problem List — All 15 Fixes', () => {
     expect(closeBlock).toContain('Task Scope Guard');
   });
 
-  it('14 & 15. Settings uses real appVersion (not hardcoded v0.3) and README/package.json are synced to 0.2.3 Setup+portable', () => {
+  it('14 & 15. Settings uses real appVersion (not hardcoded v0.3) and README/package.json are synced to 0.2.4 Setup+portable', () => {
     const settingsSrc = readFileSync(join(ROOT, 'src/renderer/settings/SettingsApp.tsx'), 'utf8');
     expect(settingsSrc).toContain('MIT · v{appVersion}');
     expect(settingsSrc).not.toContain('MIT · v0.3');
 
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
-    expect(pkg.version).toBe('0.2.3');
+    expect(pkg.version).toBe('0.2.4');
 
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
     expect(readme).toContain(`SpaceDive-Setup-${pkg.version}.exe`);
@@ -438,7 +438,7 @@ describe('SpaceDive v4 Problem List — All 15 Fixes', () => {
     });
   });
 
-  it('HUD and Settings expose visible Stop pill and 1-click provider/model switchers', () => {
+  it('HUD and Settings expose visible icon-only Stop button and 1-click provider/model switchers', () => {
     const hudSrc = readFileSync(join(ROOT, 'src/renderer/hud/App.tsx'), 'utf8');
     const settingsSrc = readFileSync(join(ROOT, 'src/renderer/settings/SettingsApp.tsx'), 'utf8');
     expect(hudSrc).toContain('sd-model-select');
@@ -482,7 +482,7 @@ describe('SpaceDive v4 Problem List — All 15 Fixes', () => {
     );
     expect(html).toContain('Drawing…');
     expect(html).toContain('aria-label="Stop"');
-    expect(html).toContain('>Stop<');
+    expect(html).not.toContain('>Stop<');
     expect(html).toContain('aria-label="Expand controls and settings"');
     expect(html).not.toContain('920ms');
     expect(html).not.toContain('gpt-6.2-sol');

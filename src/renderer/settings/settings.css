@@ -1110,6 +1110,63 @@ input[type='range']::-moz-range-thumb {
   padding-top: 4px;
 }
 
+.st-diag-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--st-input-bg);
+  color: var(--text-secondary);
+}
+
+.st-diag-status.ready {
+  color: var(--status-ok);
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.st-diag-status.error {
+  color: var(--status-danger);
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-soft);
+}
+
+.st-diag-status.warming {
+  color: var(--status-warn);
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.st-log-viewer {
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--st-input-bg);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.st-diag-alert {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--status-danger-border);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+  margin-bottom: 16px;
+}
+
 @media (max-width: 860px) {
   .st-layout {
     grid-template-columns: 188px 1fr;

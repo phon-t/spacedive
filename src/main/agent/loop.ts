@@ -15,6 +15,7 @@ import type {
   ActionCursorState,
   ActionSpeed,
   CaptureFrame,
+  ComputerAction,
   ConfirmDecision,
   DisplayInfo,
   MemoryItem,
@@ -42,6 +43,7 @@ import {
   calculateTurnCost,
   isTransientError,
   type AgentTurnMessage,
+  type AgentTurnRequest,
   type TurnModelAdapter,
 } from '../providers/base';
 import {
@@ -226,6 +228,9 @@ export interface AgentLoopDeps {
   createAdapter?: (profile: ProviderProfile) => TurnModelAdapter;
   createRealtime?: typeof createRealtimeSession;
   openUrl?: (url: string) => Promise<void>;
+  crashRecoveryNotice?: string;
+  /** First-step stall guard timeout in ms (default 15_000 so a hung provider never stalls 90s at 0 steps). */
+  firstStepTimeoutMs?: number;
 }
 
 export class AgentLoop {
@@ -263,6 +268,15 @@ export class AgentLoop {
   private taskSetupStepsBeforeStroke = 0;
   private finishRejectedOnce = false;
   private paintSetupAborted = false;
+  private lastMutatingActionNoChange = false;
+  private lastAssistantTextNorm = '';
+  private lastTurnAssistantTextNorm = '';
+  private activeProviderAnswered?: string;
+  private activeStepNumber?: number;
+  private stepStartedAt?: number;
+  private streamingText = '';
+  private lastStreamEmitAt = 0;
+  private crashRecoveryNotice?: string;
   private lastSource: 'text' | 'voice' = 'text';
   private statusLine = 'Ready';
   private lastError?: string;
@@ -305,6 +319,10 @@ export class AgentLoop {
   private queuedSteering?: { text: string; source: 'text' | 'voice' };
 
   constructor(private readonly deps: AgentLoopDeps) {
+    this.crashRecoveryNotice = deps.crashRecoveryNotice;
+    if (this.crashRecoveryNotice) {
+      this.addTranscript('system', this.crashRecoveryNotice, { status: 'error' });
+    }
     const saved = this.deps.loadSession?.();
     if (saved) {
       this.sessionId = saved.sessionId || randomUUID();
@@ -322,6 +340,17 @@ export class AgentLoop {
     }
   }
 
+  setCrashRecoveryNotice(notice: string): void {
+    this.crashRecoveryNotice = notice;
+    this.addTranscript('system', notice, { status: 'error' });
+    this.emit();
+  }
+
+  clearCrashRecoveryNotice(): void {
+    this.crashRecoveryNotice = undefined;
+    this.emit(false);
+  }
+
   private getActiveProvider(): ProviderProfile {
     const settings = this.deps.getSettings();
     return (
@@ -330,14 +359,32 @@ export class AgentLoop {
     );
   }
 
-  private getFallbackProvider(primaryId: string): ProviderProfile | null {
+  /**
+   * Builds an ordered failover chain starting with any explicitly selected fallback provider,
+   * followed by other configured providers that have an API key set.
+   */
+  private getProviderFallbackChain(primaryId: string): ProviderProfile[] {
     const settings = this.deps.getSettings();
-    if (!settings.fallbackProviderId || settings.fallbackProviderId === primaryId) return null;
-    const candidate = settings.providers.find((p) => p.id === settings.fallbackProviderId) ?? null;
-    if (!candidate) return null;
-    // Realtime-only profiles without a companion model should not be used for REST failover.
-    if (isRealtimeProvider(candidate) && !candidate.companionModel) return null;
-    return candidate;
+    const seen = new Set<string>([primaryId]);
+    const chain: ProviderProfile[] = [];
+
+    if (settings.fallbackProviderId && !seen.has(settings.fallbackProviderId)) {
+      const explicit = settings.providers.find((p) => p.id === settings.fallbackProviderId);
+      if (explicit && (!isRealtimeProvider(explicit) || Boolean(explicit.companionModel))) {
+        seen.add(explicit.id);
+        chain.push(explicit);
+      }
+    }
+
+    for (const p of settings.providers) {
+      if (seen.has(p.id)) continue;
+      if (isRealtimeProvider(p) && !p.companionModel) continue;
+      if ((p.apiKey ?? '').trim()) {
+        seen.add(p.id);
+        chain.push(p);
+      }
+    }
+    return chain;
   }
 
   setFailedHotkeys(failed: string[]): void {
@@ -387,6 +434,7 @@ export class AgentLoop {
       muted: this.muted,
       speaking: this.speaking,
       activeProviderName: deriveProviderDisplayLabel(provider),
+      activeProviderAnswered: this.activeProviderAnswered,
       activeModel,
       isRealtime: isRealtimeProvider(provider),
       actionSpeed: settings.actionSpeed,
@@ -397,6 +445,10 @@ export class AgentLoop {
         ? settings.usage.maxStepsPerTask + this.extraTaskSteps
         : undefined,
       taskCapReached: this.taskCapReached,
+      activeStepNumber: this.activeStepNumber,
+      stepStartedAt: this.stepStartedAt,
+      streamingText: this.streamingText || undefined,
+      crashRecoveryNotice: this.crashRecoveryNotice,
       canResume: this.canResume,
       queuedPrompt: this.queuedSteering?.text,
       elapsedSec,
@@ -1102,6 +1154,11 @@ export class AgentLoop {
     this.taskSetupStepsBeforeStroke = 0;
     this.finishRejectedOnce = false;
     this.paintSetupAborted = false;
+    this.lastMutatingActionNoChange = false;
+    this.lastAssistantTextNorm = '';
+    this.lastTurnAssistantTextNorm = '';
+    this.activeProviderAnswered = undefined;
+    this.streamingText = '';
 
     this.addTranscript('user', clean, { source });
 
@@ -1292,37 +1349,82 @@ export class AgentLoop {
           });
 
           this.state = 'thinking';
+          this.activeStepNumber = this.taskStepCount + 1;
+          this.stepStartedAt = Date.now();
+          this.streamingText = '';
+          this.lastStreamEmitAt = 0;
+          this.lastTurnAssistantTextNorm = '';
           this.statusLine = 'Thinking…';
           this.pushTimeline('plan', 'Thinking…', 'running');
           this.emit();
 
           const t0 = Date.now();
           let resp;
-          let usedProviderKind: ProviderProfile['kind'] = adapter.profile.kind;
-          const runWithRetry = async (target: TurnModelAdapter) => {
-            const maxAttempts = 3;
+          let usedProfile: ProviderProfile = provider;
+          const firstStepLimitMs = this.deps.firstStepTimeoutMs ?? 15_000;
+          const isFirstStep = this.taskStepCount === 0;
+
+          const runWithRetry = async (target: TurnModelAdapter, allowMultipleAttempts: boolean) => {
+            const maxAttempts = allowMultipleAttempts ? 3 : 1;
             let lastErr: unknown;
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
               if (isCancelled()) {
                 throw new Error('Aborted');
               }
+              this.streamingText = '';
+              const attemptAc = new AbortController();
+              const onParentAbort = () => attemptAc.abort();
+              controller.signal.addEventListener('abort', onParentAbort, { once: true });
+              let stallTimedOut = false;
+              let gotFirstToken = false;
+              const stallTimer = isFirstStep
+                ? setTimeout(() => {
+                    if (!gotFirstToken && !isCancelled()) {
+                      stallTimedOut = true;
+                      attemptAc.abort();
+                    }
+                  }, firstStepLimitMs)
+                : undefined;
+
               try {
-                return await target.runTurn({
+                const turnReq: AgentTurnRequest = {
                   systemPrompt,
                   messages: this.messages,
                   tools,
                   modelSpeed: currentSettings.modelSpeed,
-                  signal: controller.signal,
+                  signal: attemptAc.signal,
+                };
+                Object.defineProperty(turnReq, 'onTextDelta', {
+                  value: (chunk: string) => {
+                    if (!chunk || isCancelled()) return;
+                    gotFirstToken = true;
+                    if (stallTimer) clearTimeout(stallTimer);
+                    this.streamingText += chunk;
+                    const now = Date.now();
+                    if (now - this.lastStreamEmitAt >= 90) {
+                      this.lastStreamEmitAt = now;
+                      this.statusLine = this.streamingText.trim().slice(-84) || 'Thinking…';
+                      this.showSpeechOnScreen(this.streamingText.trim(), true);
+                      this.emit(false);
+                    }
+                  },
+                  enumerable: false,
+                  configurable: true,
                 });
+                const res = await target.runTurn(turnReq);
+                return res;
               } catch (err) {
-                lastErr = err;
+                const effectiveErr = stallTimedOut
+                  ? new Error(`Provider timed out after ${Math.round(firstStepLimitMs / 1000)}s with 0 steps.`)
+                  : err;
+                lastErr = effectiveErr;
                 const userAborted = isCancelled();
-                const retryable = !userAborted && isTransientError(err);
+                const retryable = !userAborted && !stallTimedOut && isTransientError(effectiveErr);
                 if (!retryable || attempt >= maxAttempts) {
-                  throw err;
+                  throw effectiveErr;
                 }
                 const nextAttempt = attempt + 1;
-                const delayMs = attempt === 1 ? 400 : 1200;
+                const delayMs = 350;
                 this.statusLine = `Retrying… (${nextAttempt}/${maxAttempts})`;
                 this.pushTimeline('plan', `Retrying… ${nextAttempt}/${maxAttempts}`, 'running');
                 this.emit();
@@ -1330,38 +1432,71 @@ export class AgentLoop {
                 if (isCancelled()) {
                   throw new Error('Aborted');
                 }
+              } finally {
+                if (stallTimer) clearTimeout(stallTimer);
+                controller.signal.removeEventListener('abort', onParentAbort);
               }
             }
             throw lastErr;
           };
 
-          try {
-            resp = await runWithRetry(adapter);
-          } catch (primaryErr) {
-            const fb = !isCancelled() ? this.getFallbackProvider(provider.id) : null;
-            if (!fb) throw primaryErr;
-            const fbLabel = deriveProviderDisplayLabel(fb);
-            this.addTranscript(
-              'system',
-              `Primary provider unavailable — switching to backup provider (${fbLabel}).`,
-              { status: 'paused' },
-            );
-            this.pushTimeline('plan', 'Switching to backup provider…', 'running');
-            this.emit();
-            const fbAdapter = adapterFactory(fb);
-            usedProviderKind = fbAdapter.profile.kind;
-            resp = await runWithRetry(fbAdapter);
+          const fallbackChain = this.getProviderFallbackChain(provider.id);
+          const candidateProfiles = [provider, ...fallbackChain];
+          let lastProviderErr: unknown;
+          for (let ci = 0; ci < candidateProfiles.length; ci++) {
+            const candidate = candidateProfiles[ci];
+            const isFallback = ci > 0;
+            const targetAdapter = ci === 0 ? adapter : adapterFactory(candidate);
+            if (isFallback) {
+              const fbLabel = deriveProviderDisplayLabel(candidate);
+              this.statusLine = `Trying ${fbLabel}…`;
+              this.addTranscript(
+                'system',
+                `Switching to fallback provider (${fbLabel})…`,
+                { status: 'paused' },
+              );
+              this.pushTimeline('plan', `Fallback → ${fbLabel}`, 'running');
+              this.emit(false);
+            }
+            try {
+              // Fast failover: if fallbacks exist, try 1 fast attempt on primary before rolling through the chain.
+              resp = await runWithRetry(targetAdapter, candidateProfiles.length === 1);
+              usedProfile = candidate;
+              const answeredLabel = deriveProviderDisplayLabel(candidate);
+              this.activeProviderAnswered = answeredLabel;
+              if (isFallback) {
+                this.addTranscript(
+                  'system',
+                  `Answered by fallback provider: ${answeredLabel} (${candidate.companionModel || candidate.model}).`,
+                  { status: 'ok' },
+                );
+              }
+              break;
+            } catch (err) {
+              lastProviderErr = err;
+              if (isCancelled()) throw err;
+              // Continue to next configured provider on 429 / timeout / transient / provider outage.
+              const hasMore = ci < candidateProfiles.length - 1;
+              if (!hasMore || (!isTransientError(err) && !/timed?\s*out|429|rate\s*limit|quota|overloaded/i.test(err instanceof Error ? err.message : String(err)))) {
+                if (!hasMore) throw err;
+                // Even on non-transient errors (e.g. quota exhausted on one provider), try configured backup if explicitly set.
+                if (candidateProfiles[ci + 1]?.id !== currentSettings.fallbackProviderId) {
+                  throw err;
+                }
+              }
+            }
+          }
+          if (!resp) {
+            throw lastProviderErr ?? new Error('All configured providers failed.');
           }
 
           if (isCancelled()) break;
+          this.streamingText = '';
 
           const turnMs = Date.now() - t0;
           this.lastLatencyMs = turnMs;
-          const costProfile =
-            usedProviderKind === adapter.profile.kind
-              ? provider
-              : this.getFallbackProvider(provider.id) ?? provider;
-          const turnCost = calculateTurnCost(costProfile, activeModelLabel, resp.usage);
+          const usedProviderKind: ProviderProfile['kind'] = usedProfile.kind;
+          const turnCost = calculateTurnCost(usedProfile, activeModelLabel, resp.usage);
           if (turnCost.known) {
             this.costKnown = true;
             this.costIsFree = turnCost.isFree && this.estimatedCostUsd === 0;
@@ -1409,12 +1544,18 @@ export class AgentLoop {
           if (isCancelled()) break;
 
           if (resp.text) {
-            this.addTranscript('assistant', resp.text, { source: promptSource });
-            this.showSpeechOnScreen(resp.text);
-            const shouldSpeak =
-              (currentSettings.replyMode ?? (currentSettings.autoSpeakReplies ? 'voice' : 'text')) === 'voice';
-            if (shouldSpeak && !this.muted) {
-              this.deps.onSpeakText?.(resp.text);
+            const normText = resp.text.trim().replace(/\s+/g, ' ').toLowerCase();
+            this.lastTurnAssistantTextNorm = normText;
+            // Prevent repeating identical answer text across a blocked-finish retry turn.
+            if (normText && normText !== this.lastAssistantTextNorm) {
+              this.lastAssistantTextNorm = normText;
+              this.addTranscript('assistant', resp.text, { source: promptSource });
+              this.showSpeechOnScreen(resp.text);
+              const shouldSpeak =
+                (currentSettings.replyMode ?? (currentSettings.autoSpeakReplies ? 'voice' : 'text')) === 'voice';
+              if (shouldSpeak && !this.muted) {
+                this.deps.onSpeakText?.(resp.text);
+              }
             }
           }
 
@@ -1593,6 +1734,9 @@ export class AgentLoop {
       if (this.runGeneration === myGen) {
         this.activeRun = false;
         this.abortController = null;
+        this.streamingText = '';
+        this.activeStepNumber = undefined;
+        this.stepStartedAt = undefined;
       }
       this.emit();
     }
@@ -1947,7 +2091,11 @@ export class AgentLoop {
 
     if (call.name === 'screenshot') {
       const frame = await this.deps.captureFrame(settings.preferredDisplayId, settings.modelSpeed);
-      if (frame?.base64) this.lastFrameBase64 = frame.base64;
+      if (frame?.base64) {
+        const d = frame.delta ?? (this.lastFrameBase64 ? computeEncodedFrameDelta(this.lastFrameBase64, frame.base64) : undefined);
+        if (d?.changed) this.lastMutatingActionNoChange = false;
+        this.lastFrameBase64 = frame.base64;
+      }
       return {
         toolCallId: call.id,
         name: call.name,
@@ -2135,10 +2283,14 @@ export class AgentLoop {
       const delta = frame?.delta ?? (frame ? computeEncodedFrameDelta(prevB64, frame.base64) : undefined);
       let proofNote = '';
       if (delta && !delta.changed && !settings.dryRun) {
+        this.lastMutatingActionNoChange = true;
         proofNote = ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or needs a fresh read_ui_tree/zoom_region.';
         this.groundingCache.invalidate();
-      } else if (delta?.changed && delta.changedBox) {
-        proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
+      } else if (delta?.changed) {
+        this.lastMutatingActionNoChange = false;
+        if (delta.changedBox) {
+          proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
+        }
       }
       this.taskComputerActions++;
       return {
@@ -2154,6 +2306,25 @@ export class AgentLoop {
     if (call.name === 'finish') {
       const sum = String(call.args.summary ?? 'Done.');
       const honestInability = isHonestInabilitySummary(sum);
+      // Post-action verification gate: reject false completion claims once when the last mutating action
+      // (e.g. typing into an unfocused terminal or missing a click) produced zero visual change.
+      if (settings.mode === 'act' && !honestInability && !settings.dryRun && this.lastMutatingActionNoChange && !this.finishRejectedOnce) {
+        this.finishRejectedOnce = true;
+        // Never repeat the assistant's answer text inside the blocked notice!
+        this.addTranscript(
+          'action',
+          'Blocked unverified finish — last action caused no visual change on screen.',
+          { source: 'tool', status: 'blocked' },
+        );
+        this.emit();
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          output:
+            'Finish rejected: post-action verification detected NO visual change after the last action (likely missed window focus or missed click target). Focus the target window, re-verify the actual state on screen (file gone/present, app open, text visible), or state honestly that the action could not be verified.',
+        };
+      }
       if (settings.mode === 'act' && this.isMultiStepTask && !honestInability) {
         const missingPaintStroke = this.isPaintDrawingTask && this.taskDragStrokes === 0;
         const missingExecution = this.taskComputerActions === 0;
@@ -2162,7 +2333,8 @@ export class AgentLoop {
           const reason = missingPaintStroke
             ? 'Finish rejected: no drawing stroke (drag) has been executed on the canvas yet.'
             : 'Finish rejected: no verified execution action has been performed yet for this multi-step task.';
-          this.addTranscript('action', `Blocked unverified finish: ${sum}`, {
+          // Concise blocked notice only — never duplicate the answer paragraph!
+          this.addTranscript('action', 'Blocked unverified finish — verifying required steps first.', {
             source: 'tool',
             status: 'blocked',
           });
@@ -2175,13 +2347,28 @@ export class AgentLoop {
           };
         }
       }
-      this.addTranscript('action', `Finished: ${sum}`, { source: 'tool', status: 'ok' });
-      this.showSpeechOnScreen(sum);
-      return { toolCallId: call.id, name: call.name, ok: true, output: sum };
+      const finalSummary =
+        settings.mode === 'act' && !honestInability && !settings.dryRun && this.lastMutatingActionNoChange
+          ? `${sum} (Unverified: no visual change was detected on screen after the last action.)`
+          : sum;
+      const normSum = finalSummary.trim().replace(/\s+/g, ' ').toLowerCase();
+      const alreadyShownSameAnswer = Boolean(normSum && normSum === this.lastTurnAssistantTextNorm);
+      this.addTranscript('action', alreadyShownSameAnswer ? 'Finished.' : `Finished: ${finalSummary}`, {
+        source: 'tool',
+        status: 'ok',
+      });
+      if (!alreadyShownSameAnswer) {
+        this.showSpeechOnScreen(finalSummary);
+      }
+      this.activeStepNumber = undefined;
+      this.stepStartedAt = undefined;
+      return { toolCallId: call.id, name: call.name, ok: true, output: finalSummary };
     }
 
     if (computerAction) {
       this.state = 'acting';
+      this.activeStepNumber = this.taskStepCount + 1;
+      this.stepStartedAt = Date.now();
       this.statusLine = formatShortActionStatus(call);
       this.emit();
 
@@ -2202,8 +2389,8 @@ export class AgentLoop {
         computerAction.x !== undefined && computerAction.y !== undefined
           ? { x: computerAction.x, y: computerAction.y }
           : undefined;
-      const runExec = () =>
-        this.deps.executor.run(computerAction, display, {
+      const runExec = (actionToRun = computerAction) =>
+        this.deps.executor.run(actionToRun, display, {
           speed: settings.actionSpeed,
           driverMode: settings.inputDriver,
           dryRun: settings.dryRun,
@@ -2218,7 +2405,7 @@ export class AgentLoop {
         outcome = this.deps.withInputTargetReady
           ? await this.deps.withInputTargetReady(
               { isKeyboard, point, display, dryRun: settings.dryRun },
-              runExec,
+              () => runExec(),
             )
           : await runExec();
       } catch (err) {
@@ -2319,12 +2506,76 @@ export class AgentLoop {
         }
       }
 
-      const delta =
-        (isClickLike || isDragLike) && frame
+      const hasRealFrame =
+        frame?.delta !== undefined ||
+        Boolean(prevB64 && prevB64.length >= 64 && frame?.base64 && frame.base64.length >= 64);
+      let delta =
+        (isClickLike || isDragLike || (isKeyboard && hasRealFrame)) && frame
           ? frame.delta ?? computeEncodedFrameDelta(prevB64, frame.base64)
           : undefined;
       let proofNote = '';
+
+      // Click grounding: on a click miss (!delta.changed), attempt 1 automatic grounded retry
+      // if a known UI element matches the label at corrected coordinates, and attach a 2x zoomed grid crop.
+      if (isClickLike && delta && !delta.changed && !settings.dryRun && markPoint) {
+        const cx = Math.round(markPoint.x * 1000);
+        const cy = Math.round(markPoint.y * 1000);
+        const targetLabel = typeof call.args.label === 'string' ? call.args.label.trim().toLowerCase() : '';
+        const groundedMatch = targetLabel
+          ? this.lastUiElements.find((el) => {
+              const name = el.name.trim().toLowerCase();
+              if (!name) return false;
+              const matchesName = name === targetLabel || name.includes(targetLabel) || targetLabel.includes(name);
+              const movedEnough = Math.hypot(el.x - cx, el.y - cy) >= 8;
+              return matchesName && movedEnough;
+            })
+          : undefined;
+
+        if (groundedMatch && !signal.aborted) {
+          const retryAction: ComputerAction = {
+            ...computerAction,
+            x: groundedMatch.x / 1000,
+            y: groundedMatch.y / 1000,
+          };
+          try {
+            await (this.deps.withInputTargetReady
+              ? this.deps.withInputTargetReady(
+                  { point: { x: retryAction.x!, y: retryAction.y! }, display, dryRun: settings.dryRun },
+                  () => runExec(retryAction),
+                )
+              : runExec(retryAction));
+            const retryPrev = this.lastFrameBase64;
+            const retryFrame = await this.deps.captureFrame(
+              settings.preferredDisplayId,
+              settings.modelSpeed,
+              { x: retryAction.x!, y: retryAction.y! },
+            );
+            if (retryFrame?.base64) {
+              frame = retryFrame;
+              this.lastFrameBase64 = retryFrame.base64;
+              delta = retryFrame.delta ?? computeEncodedFrameDelta(retryPrev, retryFrame.base64);
+            }
+            if (delta?.changed) {
+              proofNote = ` Initial click at (${cx}, ${cy}) missed — grounded auto-retry at (${groundedMatch.x}, ${groundedMatch.y}) for "${groundedMatch.name}" succeeded!`;
+              this.addTranscript(
+                'action',
+                `Auto-retried grounded click "${groundedMatch.name}" @ (${groundedMatch.x}, ${groundedMatch.y})`,
+                { source: 'tool', status: 'ok' },
+              );
+            }
+          } catch {
+            // Fall through to zoomed crop grounding below
+          }
+        }
+      }
+
       if (delta && !delta.changed && !settings.dryRun) {
+        const hasRealFrameDelta =
+          frame?.delta !== undefined ||
+          Boolean(prevB64 && prevB64.length >= 64 && frame?.base64 && frame.base64.length >= 64);
+        if (hasRealFrameDelta) {
+          this.lastMutatingActionNoChange = true;
+        }
         this.groundingCache.invalidate();
         if (isClickLike && markPoint && this.deps.captureRegion) {
           const cx = Math.round(markPoint.x * 1000);
@@ -2337,17 +2588,22 @@ export class AgentLoop {
           };
           try {
             autoZoomFrame = await this.deps.captureRegion(settings.preferredDisplayId, region);
-            proofNote = ` Warning: no visual change detected after click at (${cx}, ${cy}). Auto-attached a 2x zoomed coordinate grid covering x=[${region.x1}..${region.x2}], y=[${region.y1}..${region.y2}] — read the exact target center from the grid labels and click accurately.`;
+            proofNote = ` Warning: no visual change detected after click at (${cx}, ${cy}). Auto-attached a 2x zoomed coordinate grid covering x=[${region.x1}..${region.x2}], y=[${region.y1}..${region.y2}] — verify the element and retry ONCE with corrected coordinates.`;
           } catch {
             proofNote = ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
           }
+        } else if (isKeyboard) {
+          proofNote = ' Warning: no visual change detected after keyboard input — verify that the target window/input actually had focus before assuming this succeeded.';
         } else {
           proofNote = isDragLike
             ? ' Warning: no visual change detected after this drag — confirm the active drawing tool and coordinates before retrying (max 1 corrective retry).'
             : ' Warning: no visual change detected after this click — verify whether it missed, hit a disabled control, or try read_ui_tree/zoom_region.';
         }
-      } else if (delta?.changed && delta.changedBox) {
-        proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
+      } else if (delta?.changed) {
+        this.lastMutatingActionNoChange = false;
+        if (delta.changedBox) {
+          proofNote = ` Screen changed in [${delta.changedBox.x1},${delta.changedBox.y1}..${delta.changedBox.x2},${delta.changedBox.y2}].`;
+        }
       }
 
       const verdict = this.loopGuard.recordAction(call, {
@@ -2677,18 +2933,30 @@ export class AgentLoop {
     this.ensureExpirySweep();
   }
 
-  showSpeechOnScreen(rawText: string): void {
+  showSpeechOnScreen(rawText: string, streaming = false): void {
     const text = rawText.trim();
     if (!text) return;
-    // Remove previous ephemeral speech bubble so replies never stack up on screen.
-    for (const old of this.annotations) {
-      if (old.isSpeech) this.clearExpiryTimer(old.id);
-    }
-    this.annotations = this.annotations.filter((a) => !a.isSpeech);
-
-    const id = `speech_${Date.now()}`;
-    const displayMs = Math.max(4500, Math.min(12_000, Math.round(text.length * 65)));
     const now = Date.now();
+    const displayMs = streaming
+      ? 15_000
+      : Math.max(4500, Math.min(12_000, Math.round(text.length * 65)));
+
+    // Reuse existing ephemeral speech bubble in place so streamed tokens animate smoothly with zero flicker.
+    const existingIdx = this.annotations.findIndex((a) => a.isSpeech);
+    if (existingIdx >= 0) {
+      const existing = this.annotations[existingIdx];
+      this.clearExpiryTimer(existing.id);
+      this.annotations[existingIdx] = {
+        ...existing,
+        text,
+        expiresAt: now + displayMs,
+      };
+      this.scheduleExpiry(existing.id, displayMs);
+      this.emit(false);
+      return;
+    }
+
+    const id = `speech_${now}`;
     this.annotations.push({
       id,
       kind: 'note',
@@ -2708,7 +2976,7 @@ export class AgentLoop {
       expiresAt: now + displayMs,
     });
     this.scheduleExpiry(id, displayMs);
-    this.emit();
+    this.emit(!streaming);
   }
 
   private applyAnnotationUpdate(a: Record<string, unknown>): number {

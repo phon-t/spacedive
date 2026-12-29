@@ -798,6 +798,7 @@ export interface OverlayDefaults {
   fontSize?: number;
   fontFamily?: string;
   fontWeight?: string;
+  showCanvasLabels?: boolean;
 }
 
 function parseFontWeight(
@@ -1054,6 +1055,12 @@ export function parseCanvasElements(
           ? undefined
           : now + DEFAULT_ANNOTATION_DURATION_MS;
     const label = typeof el.label === 'string' ? el.label : undefined;
+    const showLabel =
+      typeof el.showLabel === 'boolean'
+        ? el.showLabel
+        : typeof args.showLabels === 'boolean'
+          ? args.showLabels
+          : Boolean(defaults.showCanvasLabels);
     const fill = typeof el.fill === 'string' ? el.fill : undefined;
     const fillOpacity =
       typeof el.fillOpacity === 'number' && Number.isFinite(el.fillOpacity)
@@ -1066,7 +1073,7 @@ export function parseCanvasElements(
         id, groupId, kind: 'circle',
         x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
         radius: Math.max(0.01, Math.min(0.45, finiteNum(el.radius, 42) / 1000)),
-        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        color, fill, fillOpacity, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'ellipse') {
       items.push({
@@ -1074,21 +1081,21 @@ export function parseCanvasElements(
         x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
         rx: Math.max(0.01, Math.min(0.48, finiteNum(el.rx ?? el.radius, 50) / 1000)),
         ry: Math.max(0.01, Math.min(0.48, finiteNum(el.ry ?? el.radius, 35) / 1000)),
-        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        color, fill, fillOpacity, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'rect') {
       items.push({
         id, groupId, kind: 'rect',
         x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
         x2: norm1000ToUnit(el.endX ?? el.x2), y2: norm1000ToUnit(el.endY ?? el.y2),
-        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        color, fill, fillOpacity, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'line') {
       items.push({
         id, groupId, kind: 'line',
         x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
         x2: norm1000ToUnit(el.endX ?? el.x2), y2: norm1000ToUnit(el.endY ?? el.y2),
-        color, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        color, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'arrow') {
       items.push({
@@ -1096,7 +1103,7 @@ export function parseCanvasElements(
         x: norm1000ToUnit(el.x), y: norm1000ToUnit(el.y),
         x2: norm1000ToUnit(el.endX ?? el.x2), y2: norm1000ToUnit(el.endY ?? el.y2),
         curved: typeof el.curved === 'boolean' ? el.curved : true,
-        color, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        color, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'path') {
       const rawPts = Array.isArray(el.points) ? el.points : [];
@@ -1109,7 +1116,7 @@ export function parseCanvasElements(
           x: points[0].x, y: points[0].y, points,
           smooth: typeof el.smooth === 'boolean' ? el.smooth : true,
           closed: typeof el.closed === 'boolean' ? el.closed : false,
-          color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+          color, fill, fillOpacity, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
         });
       }
     } else if (kind === 'svg_path' && typeof el.svgPath === 'string' && el.svgPath.trim()) {
@@ -1117,7 +1124,7 @@ export function parseCanvasElements(
         id, groupId, kind: 'svg_path',
         x: norm1000ToUnit(el.x, 500), y: norm1000ToUnit(el.y, 500),
         svgPath: el.svgPath.trim(),
-        color, fill, fillOpacity, dashed, strokeWidth, label, createdAt: now, expiresAt,
+        color, fill, fillOpacity, dashed, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'icon' && typeof el.iconName === 'string' && el.iconName.trim()) {
       items.push({
@@ -1125,7 +1132,7 @@ export function parseCanvasElements(
         x: norm1000ToUnit(el.x, 500), y: norm1000ToUnit(el.y, 500),
         radius: Math.max(0.025, Math.min(0.28, finiteNum(el.radius, 64) / 1000)),
         iconName: el.iconName.trim().toLowerCase(),
-        color, strokeWidth, label, createdAt: now, expiresAt,
+        color, strokeWidth, label, showLabel, createdAt: now, expiresAt,
       });
     } else if (kind === 'badge') {
       items.push({

@@ -267,12 +267,49 @@ export class WindowsInputDriver implements InputDriver {
     });
   }
 
+  private lastBootError?: string;
+
   /** Pre-warms the persistent PowerShell + user32 worker in the background while the model thinks. */
   warmUp(): void {
     if (process.platform !== 'win32' || this.workerReady || this.worker) return;
-    void this.ensureWorker().catch(() => {
-      // Non-fatal: real error will surface clearly if an action actually runs
-    });
+    void this.ensureWorker()
+      .then(() => {
+        this.lastBootError = undefined;
+      })
+      .catch((err) => {
+        this.lastBootError = err instanceof Error ? err.message : String(err);
+      });
+  }
+
+  getWorkerStatus(): { status: 'ready' | 'warming' | 'idle' | 'error' | 'n/a'; detail?: string } {
+    if (process.platform !== 'win32') return { status: 'n/a', detail: `Platform is ${process.platform}` };
+    if (this.workerReady && this.worker && !this.worker.killed) {
+      return { status: 'ready', detail: `Persistent user32 worker active (pid=${this.worker.pid ?? 'ok'})` };
+    }
+    if (this.worker && !this.worker.killed) {
+      return { status: 'warming', detail: 'Compiling & warming user32 P/Invoke worker…' };
+    }
+    if (this.lastBootError) {
+      return { status: 'error', detail: this.lastBootError };
+    }
+    return { status: 'idle', detail: 'Worker starts on first action or warmUp()' };
+  }
+
+  async testWorker(): Promise<{ ok: boolean; status: string; latencyMs: number; message: string }> {
+    const t0 = Date.now();
+    if (process.platform !== 'win32') {
+      return { ok: true, status: 'n/a', latencyMs: 0, message: `Not on Windows (${process.platform}).` };
+    }
+    try {
+      await this.ensureWorker();
+      this.lastBootError = undefined;
+      const dt = Date.now() - t0;
+      return { ok: true, status: 'ready', latencyMs: dt, message: `Windows user32 worker ready (${dt}ms).` };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastBootError = msg;
+      return { ok: false, status: 'error', latencyMs: Date.now() - t0, message: msg };
+    }
   }
 
   private runPs(script: string, signal?: AbortSignal): Promise<void> {

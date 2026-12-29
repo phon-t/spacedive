@@ -22,6 +22,10 @@ const api: SpaceDiveAPI = {
     ipcRenderer.invoke('sd:open-permission-settings', target),
   openExternal: (url: string) => ipcRenderer.invoke('sd:open-external', url),
 
+  getDiagnostics: () => ipcRenderer.invoke('sd:get-diagnostics'),
+  clearCrashLog: () => ipcRenderer.invoke('sd:clear-crash-log'),
+  testInputWorker: () => ipcRenderer.invoke('sd:test-input-worker'),
+
   checkForUpdates: () => ipcRenderer.invoke('sd:check-updates'),
   installUpdate: () => ipcRenderer.invoke('sd:install-update'),
   getAppVersion: () => ipcRenderer.invoke('sd:get-app-version'),

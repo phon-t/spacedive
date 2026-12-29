@@ -140,7 +140,9 @@ export function createHudWindow(
   savedPos?: { x: number; y: number },
 ): BrowserWindow {
   const width = 480;
-  const height = 64;
+  // Fit full Fire Mascot (84px) + whisper pill & expand chevron (~36px) + safe padding from frame 0
+  // so OS mouse clicks on the mascot or chevron are NEVER clipped by a 64px initial window!
+  const height = 148;
   const def = getDefaultHudPosition(width);
   const pos =
     savedPos && Number.isFinite(savedPos.x) && Number.isFinite(savedPos.y)
@@ -256,7 +258,7 @@ export function createSettingsWindow(): BrowserWindow {
 
 export function resizeHudHeight(win: BrowserWindow, heightPx: number): void {
   if (!win || win.isDestroyed()) return;
-  const clampedH = Math.max(56, Math.min(540, Math.round(heightPx)));
+  const clampedH = Math.max(108, Math.min(560, Math.round(heightPx)));
   const b = win.getBounds();
   // Ignore small layout oscillations so status text updates never trigger DWM window repaints.
   if (Math.abs(b.height - clampedH) <= 6) return;

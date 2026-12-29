@@ -304,6 +304,7 @@ export const DEFAULT_SETTINGS: SpaceDiveSettings = {
   privacy: {
     ephemeralMediaOnly: true,
     saveTranscriptHistory: false,
+    clearSessionOnLaunch: true,
     // Visible in screen shares (Discord/Zoom/Meet) by default; SpaceDive uses non-blinking
     // static compositor exclusion when enabled instead of strobing opacity/DWM per frame.
     excludeOverlayFromCapture: false,

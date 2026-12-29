@@ -59,8 +59,8 @@ export interface HudStepPillProps {
 
 /**
  * Ultra-minimal Skydive-style live whisper stream directly below the Fire Mascot.
- * Shows only the crisp live status text + Stop (when active) + Expand (plus
- * contextual Resume after Deny/Takeover or single Retry after mic failure).
+ * Shows live step progress + elapsed timer, streamed status text, icon-only Stop button (when active),
+ * and Expand chevron (plus contextual Resume after Deny/Takeover or single Retry after failure).
  */
 export function HudStepPill({
   snap,
@@ -76,15 +76,50 @@ export function HudStepPill({
   onOpenSettings,
 }: HudStepPillProps) {
   const isListening = snap.state === 'listening' && !snap.muted;
+  const [stepElapsedMs, setStepElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!isBusy || !snap.stepStartedAt) {
+      setStepElapsedMs(0);
+      return;
+    }
+    const update = () => setStepElapsedMs(Math.max(0, Date.now() - snap.stepStartedAt!));
+    update();
+    const id = setInterval(update, 120);
+    return () => clearInterval(id);
+  }, [isBusy, snap.stepStartedAt]);
+
   const whisperText = escNotice
     ? 'Stopped'
     : snap.queuedPrompt
       ? snap.queuedPrompt
-      : snap.statusLine || (isListening ? 'Listening…' : 'Ready');
+      : snap.streamingText
+        ? snap.streamingText.trim().slice(-84)
+        : snap.statusLine || (isListening ? 'Listening…' : 'Ready');
+
+  const stepLabel =
+    isBusy && snap.activeStepNumber
+      ? `Step ${snap.activeStepNumber} · ${(stepElapsedMs / 1000).toFixed(1)}s`
+      : null;
+
+  const answeredFallback =
+    snap.activeProviderAnswered && snap.activeProviderAnswered !== snap.activeProviderName
+      ? snap.activeProviderAnswered
+      : null;
 
   return (
     <div className={`sd-step-pill state-${snap.state}`} role="status" aria-live="polite">
+      {stepLabel && (
+        <span className="sd-step-timer mono" aria-label={stepLabel}>
+          {stepLabel}
+        </span>
+      )}
       <span className="sd-step-text">{whisperText}</span>
+      {answeredFallback && !isBusy && (
+        <span className="sd-step-provider-chip" title={`Answered via ${answeredFallback}`}>
+          {answeredFallback}
+        </span>
+      )}
       {(isBusy || isListening) && (
         <button
           type="button"
@@ -93,8 +128,7 @@ export function HudStepPill({
           title="Stop (Esc × 2)"
           aria-label="Stop"
         >
-          <Square size={7.5} fill="currentColor" />
-          <span>Stop</span>
+          <Square size={9} fill="currentColor" strokeWidth={0} />
         </button>
       )}
       {snap.taskCapReached && (
@@ -555,6 +589,34 @@ export function HudApp() {
     }
   };
 
+  // Real OS mouse hit-test sync for transparent Electron HUD window:
+  // Electron forwards mousemove even while ignoreMouseEvents(true, { forward: true }) is active,
+  // so checking elementFromPoint immediately enables clicks on the Fire Mascot & expand chevron!
+  const lastInteractiveRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!isElectronEnv) return;
+    const syncInteractiveAt = (clientX: number, clientY: number) => {
+      if (isDraggingRef.current) {
+        if (lastInteractiveRef.current !== true) {
+          lastInteractiveRef.current = true;
+          void spaceDive.setHudInteractive(true);
+        }
+        return;
+      }
+      const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const hit = Boolean(
+        el?.closest('.sd-hud-shell, .sd-logo-dock, .sd-step-pill, .sd-step-expand, .sd-step-stop, .sd-hud-bar, .sd-drawer, .sd-confirm-card, .sd-slash-pop, .sd-crash-banner'),
+      );
+      if (lastInteractiveRef.current !== hit) {
+        lastInteractiveRef.current = hit;
+        void spaceDive.setHudInteractive(hit);
+      }
+    };
+    const onWinMouseMove = (ev: MouseEvent) => syncInteractiveAt(ev.clientX, ev.clientY);
+    window.addEventListener('mousemove', onWinMouseMove, { passive: true });
+    return () => window.removeEventListener('mousemove', onWinMouseMove);
+  }, []);
+
   if (!snap) return null;
 
   const isBusy =
@@ -635,7 +697,7 @@ export function HudApp() {
 
     const onMove = (ev: PointerEvent) => {
       const totalDist = Math.hypot(ev.screenX - startScreenX, ev.screenY - startScreenY);
-      if (!moved && totalDist > 4) {
+      if (!moved && totalDist > 6) {
         moved = true;
         dragMovedRef.current = true;
         setIsDragging(true);
@@ -700,7 +762,10 @@ export function HudApp() {
   const handleShellEnter = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     setHovered(true);
-    if (isElectronEnv) void spaceDive.setHudInteractive(true);
+    if (isElectronEnv) {
+      lastInteractiveRef.current = true;
+      void spaceDive.setHudInteractive(true);
+    }
   };
 
   const handleShellLeave = () => {
@@ -710,7 +775,10 @@ export function HudApp() {
       if (isDraggingRef.current) return;
       setHovered(false);
     }, 240);
-    if (isElectronEnv) void spaceDive.setHudInteractive(false);
+    if (isElectronEnv) {
+      lastInteractiveRef.current = false;
+      void spaceDive.setHudInteractive(false);
+    }
   };
 
   if (previewHidden && !isElectronEnv) {
@@ -727,6 +795,13 @@ export function HudApp() {
   const toggleExpanded = () =>
     setExpanded((v) => {
       const next = !v;
+      if (next) {
+        setHovered(true);
+        if (isElectronEnv) {
+          lastInteractiveRef.current = true;
+          void spaceDive.setHudInteractive(true);
+        }
+      }
       void spaceDive.setHudExpanded(next);
       void spaceDive.updateSettings({ hudExpanded: next });
       return next;
@@ -755,6 +830,10 @@ export function HudApp() {
               return;
             }
             setHovered(true);
+            if (isElectronEnv) {
+              lastInteractiveRef.current = true;
+              void spaceDive.setHudInteractive(true);
+            }
             setTimeout(() => inputRef.current?.focus(), 40);
           }}
           onFocus={() => setHovered(true)}
@@ -770,7 +849,7 @@ export function HudApp() {
           )}
         </button>
       ) : (
-        /* Ultra-minimal floating command capsule — Mascot + prompt + Stop + Expand only */
+        /* Ultra-minimal floating command capsule — Mascot + prompt + icon-only Stop + Expand */
         <div className="sd-hud-bar" onPointerDown={(e) => startHudDrag(e, false)}>
           <div
             className={`sd-orb-handle ${useMascotEmblem ? 'sd-mascot-handle' : ''} state-${snap.state}`}
@@ -856,10 +935,9 @@ export function HudApp() {
                 className="sd-bar-stop-pill"
                 onClick={() => void handleStop()}
                 title="Stop (Esc × 2)"
-                aria-label="Stop SpaceDive"
+                aria-label="Stop"
               >
-                <Square size={7.5} fill="currentColor" />
-                <span>Stop</span>
+                <Square size={9.5} fill="currentColor" strokeWidth={0} />
               </button>
             )}
 
@@ -873,6 +951,15 @@ export function HudApp() {
               {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
             </button>
           </div>
+        </div>
+      )}
+
+      {snap.crashRecoveryNotice && (
+        <div className="sd-crash-banner" role="alert">
+          <span>{snap.crashRecoveryNotice}</span>
+          <button type="button" onClick={() => void spaceDive.openSettings()}>
+            Logs
+          </button>
         </div>
       )}
 
@@ -1418,6 +1505,7 @@ export function HudApp() {
         annotations={snap.annotations}
         cursor={snap.cursor}
         cursorStyle={snap.cursorStyle}
+        showCanvasLabels={snap.overlayStyle?.showCanvasLabels}
         pendingConfirmation={snap.pendingConfirmation}
         onResolveConfirmation={(id, decision) => void spaceDive.resolveConfirmation(id, decision)}
         onDismiss={(id) => void spaceDive.dismissAnnotation(id)}

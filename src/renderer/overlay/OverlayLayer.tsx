@@ -21,6 +21,7 @@ interface OverlayLayerProps {
   annotations: OverlayAnnotation[];
   cursor: ActionCursorState;
   cursorStyle?: CursorStyle;
+  showCanvasLabels?: boolean;
   pendingConfirmation?: PendingConfirmation;
   onResolveConfirmation?: (id: string, decision: ConfirmDecision) => void;
   onDismiss: (id: string) => void;
@@ -45,6 +46,7 @@ export function OverlayLayer({
   annotations,
   cursor,
   cursorStyle,
+  showCanvasLabels = false,
   pendingConfirmation,
   onResolveConfirmation,
   onDismiss,
@@ -511,18 +513,20 @@ export function OverlayLayer({
                 padding: ann.padding ? `${ann.padding}px ${Math.round(ann.padding * 1.35)}px` : undefined,
                 opacity: ann.opacity,
               }}
-              onMouseEnter={() => handleEnter(ann.id)}
-              onMouseLeave={() => handleLeave(ann.id)}
+              onMouseEnter={() => { if (!isSpeech) handleEnter(ann.id); }}
+              onMouseLeave={() => { if (!isSpeech) handleLeave(ann.id); }}
             >
-              <button
-                type="button"
-                className={`sd-dismiss-btn always-visible ${isHovered ? 'visible' : ''}`}
-                onClick={() => onDismiss(ann.id)}
-                aria-label="Dismiss note"
-                title="Dismiss note"
-              >
-                <X size={10} strokeWidth={2.5} />
-              </button>
+              {!isSpeech && (
+                <button
+                  type="button"
+                  className={`sd-dismiss-btn always-visible ${isHovered ? 'visible' : ''}`}
+                  onClick={() => onDismiss(ann.id)}
+                  aria-label="Dismiss note"
+                  title="Dismiss note"
+                >
+                  <X size={10} strokeWidth={2.5} />
+                </button>
+              )}
               <MarkdownText
                 text={ann.text ?? ''}
                 typewriter={isSpeech}
@@ -556,9 +560,9 @@ export function OverlayLayer({
           );
         }
 
-        // Only render a sleek floating callout chip for vector shapes when an explicit label was given
-        // (eliminates ugly "path [x]" / "Highlight [x]" tag spam over drawings!).
-        if (ann.label) {
+        // Only render a floating callout chip for vector shapes when labels are enabled
+        // (draw_canvas portraits set showLabel=false by default so labels never cover faces!).
+        if (ann.label && (ann.showLabel !== false || showCanvasLabels)) {
           const anchorX =
             ann.kind === 'circle' || ann.kind === 'ellipse'
               ? ann.x * vp.w
