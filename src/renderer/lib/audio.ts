@@ -159,6 +159,61 @@ export class AudioEngine {
     };
   }
 
+  /**
+   * Captures mono Float32 microphone chunks at 16 kHz (or device native rate; worker resamples).
+   * Used by TinyASR offline Web Worker — avoids base64 overhead completely.
+   */
+  async startFloat32Mic(opts: {
+    sampleRate?: number;
+    onLevel: (level: number) => void;
+    onFloatChunk: (samples: Float32Array, sampleRate: number) => void;
+  }): Promise<number> {
+    if (this.active) return this.captureCtx?.sampleRate ?? (opts.sampleRate ?? 16000);
+    const requestedRate = opts.sampleRate ?? 16000;
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    const ctx = new AudioContext({ sampleRate: requestedRate });
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => undefined);
+    }
+    const source = ctx.createMediaStreamSource(stream);
+    // 2048 samples @ 16 kHz = 128 ms chunks (right inside the 100–250 ms target window).
+    const processor = ctx.createScriptProcessor(2048, 1, 1);
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+
+    processor.onaudioprocess = (ev) => {
+      if (!this.active) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(input.length);
+      let sumSq = 0;
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        copy[i] = s;
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / input.length);
+      opts.onLevel(Math.min(1, rms * 7));
+      opts.onFloatChunk(copy, ctx.sampleRate);
+    };
+
+    source.connect(processor);
+    processor.connect(silent);
+    silent.connect(ctx.destination);
+
+    this.stream = stream;
+    this.captureCtx = ctx;
+    this.source = source;
+    this.processor = processor;
+    this.active = true;
+    return ctx.sampleRate;
+  }
+
   stopMic(): void {
     this.active = false;
     if (this.processor) {

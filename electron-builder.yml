@@ -16,6 +16,7 @@ files:
   - dist-renderer/**/*
   - package.json
   - LICENSE
+  - THIRD_PARTY_NOTICES.md
 
 asar: true
 

@@ -301,7 +301,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
           (Boolean(p.apiKey?.trim()) || isLocalUrl(p.baseUrl)),
       ).length;
       return {
-        appVersion: '0.2.5',
+        appVersion: '0.2.6',
         platform: 'win32',
         arch: 'x64',
         electronVersion: '34.x (Preview)',
@@ -313,7 +313,7 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
         inputWorkerStatus: 'ready',
         inputWorkerDetail: 'Persistent user32 worker active (preview)',
         crashLogPath: '%APPDATA%/spacedive/spacedive-crash.log',
-        crashLogTail: `[${new Date().toISOString()}] [INFO] [pid=1042] app-startup | {"version":"0.2.5","platform":"win32"}\n[${new Date().toISOString()}] [INFO] [pid=1042] worker-warmed | {"latencyMs":12}\n`,
+        crashLogTail: `[${new Date().toISOString()}] [INFO] [pid=1042] app-startup | {"version":"0.2.6","platform":"win32"}\n[${new Date().toISOString()}] [INFO] [pid=1042] worker-warmed | {"latencyMs":12}\n`,
         collectedAt: new Date().toISOString(),
       };
     },
@@ -835,12 +835,43 @@ function createBrowserDemoAPI(): SpaceDiveAPI {
       emit();
     },
     setOverlayInteractive: async () => undefined,
-    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.2.5' }),
+    checkForUpdates: async () => ({ status: 'up-to-date', currentVersion: '0.2.6' }),
     installUpdate: async () => ({ ok: false, message: 'Updates are available in the desktop app.' }),
-    getAppVersion: async () => '0.2.5',
+    getAppVersion: async () => '0.2.6',
     sendAudioChunk: async () => undefined,
     commitAudio: async () => undefined,
     transcribeUtterance: async () => ({ ok: false, error: 'Voice transcription requires the desktop app.' }),
+    tinyAsrGetStatus: async () => ({
+      modelsDir: '%APPDATA%/spacedive/models/tinyasr',
+      vadDownloaded: false,
+      vadSizeBytes: 0,
+      paraDownloaded: false,
+      paraSizeBytes: 0,
+      installedPacks: [],
+      totalSizeBytes: 0,
+      activeDownloadPackId: null,
+    }),
+    tinyAsrDownloadPack: async () => {
+      throw new Error('Model downloads require the desktop app.');
+    },
+    tinyAsrCancelDownload: async () => false,
+    tinyAsrDeletePack: async () => ({
+      freedBytes: 0,
+      status: {
+        modelsDir: '%APPDATA%/spacedive/models/tinyasr',
+        vadDownloaded: false,
+        vadSizeBytes: 0,
+        paraDownloaded: false,
+        paraSizeBytes: 0,
+        installedPacks: [],
+        totalSizeBytes: 0,
+        activeDownloadPackId: null,
+      },
+    }),
+    tinyAsrLoadPack: async () => {
+      throw new Error('TinyASR offline loading requires the desktop app.');
+    },
+    onTinyAsrProgress: () => () => undefined,
     reportVoiceError: async () => undefined,
     addMemory: async (text) => {
       memory = [...memory, { id: `mem_${Date.now()}`, text: text.trim(), createdAt: Date.now() }];

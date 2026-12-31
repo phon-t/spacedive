@@ -21,6 +21,7 @@ import { checkPermissions, openSystemPermissionSettings } from './permissions';
 import { testProviderConnection } from './providers/registry';
 import { createTrayIcon } from './tray-icon';
 import { SpaceDiveUpdater } from './updater';
+import { TinyAsrPackManager } from './tinyasr/pack-manager';
 import { transcribeSpeech } from './voice/stt';
 import {
   clampHudPosition,
@@ -664,6 +665,20 @@ if (!singleLock) {
       return res;
     });
     ipcMain.handle('sd:report-voice-error', (_e, message: string) => loop.reportVoiceError(message));
+
+    const tinyAsrManager = new TinyAsrPackManager({
+      modelsDir: join(app.getPath('userData'), 'models', 'tinyasr'),
+      onProgress: (progress) => broadcast('sd:tinyasr-progress', progress),
+    });
+    ipcMain.handle('sd:tinyasr-status', () => tinyAsrManager.getStatus());
+    ipcMain.handle('sd:tinyasr-download', (_e, packId: string, includePara?: boolean) =>
+      tinyAsrManager.downloadPack(packId, { includePara }),
+    );
+    ipcMain.handle('sd:tinyasr-cancel', (_e, packId?: string) => tinyAsrManager.cancelDownload(packId));
+    ipcMain.handle('sd:tinyasr-delete', (_e, packId: string) => tinyAsrManager.deletePack(packId));
+    ipcMain.handle('sd:tinyasr-load', (_e, packId: string, includePara?: boolean) =>
+      tinyAsrManager.readPackBytes(packId, { includePara }),
+    );
 
     ipcMain.handle('sd:add-memory', (_e, text: string) => {
       const m = store.addMemory(text);

@@ -60,6 +60,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
 import { MascotCustomizer } from '../components/MascotCustomizer';
 import { OpticalOrb } from '../components/OpticalOrb';
+import { TinyAsrSettingsSection } from './TinyAsrSettingsSection';
 import { spaceDive } from '../lib/bridge';
 import { applyTheme } from '../lib/theme';
 import { CursorPreviewPad } from '../overlay/VirtualCursor';
@@ -98,7 +99,7 @@ export function SettingsApp() {
   const [newKeyword, setNewKeyword] = useState('');
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
-  const [appVersion, setAppVersion] = useState<string>('0.2.5');
+  const [appVersion, setAppVersion] = useState<string>('0.2.6');
   const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null);
   const [micStatus, setMicStatus] = useState<string>('Checking…');
   const [workerTestResult, setWorkerTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -1330,6 +1331,8 @@ export function SettingsApp() {
               </div>
             </div>
 
+            <TinyAsrSettingsSection settings={settings} commit={commit} />
+
             <div className="st-group">
               <h2>Action Speed</h2>
               <div className="st-option-cards">
@@ -2023,6 +2026,17 @@ export function SettingsApp() {
                   />
                 </div>
               )}
+            </div>
+
+            <div className="st-group">
+              <h2>About &amp; Third-Party Licenses</h2>
+              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                <strong>SpaceDive v{appVersion}</strong> is MIT licensed. Offline speech-to-text is powered by{' '}
+                <strong>TinyASR</strong> (<span className="mono">dkaraush/tinyasr @ c2e03f26</span>) under the{' '}
+                <strong>Apache License 2.0</strong>. Model training data includes <strong>YODAS v3</strong> (CC BY 3.0),
+                and voice activity detection uses <strong>Silero VAD</strong> (MIT License). See{' '}
+                <span className="mono">THIRD_PARTY_NOTICES.md</span> for full license text.
+              </p>
             </div>
           </section>
         )}

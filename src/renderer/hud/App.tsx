@@ -26,8 +26,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { formatBytes, resolveSpeechRoute, type SpeechEngine, type TinyAsrPackDef } from '@shared/tinyasr';
 import { AudioEngine, speakTextFallback } from '../lib/audio';
 import { isElectronEnv, onPreviewAction, spaceDive } from '../lib/bridge';
+import { TinyAsrClient } from '../lib/tinyasr-client';
 import { applyTheme } from '../lib/theme';
 import { FlameSkullCanvas } from '../components/FlameSkullCanvas';
 import { MarkdownText } from '../components/MarkdownText';
@@ -210,6 +212,17 @@ export function HudApp() {
   });
 
   const audioRef = useRef<AudioEngine | null>(null);
+  const tinyAsrClientRef = useRef<TinyAsrClient | null>(null);
+  const [speechEngine, setSpeechEngine] = useState<SpeechEngine | undefined>(undefined);
+  const [tinyAsrLanguage, setTinyAsrLanguage] = useState<string>('en');
+  const [tinyAsrUsePara, setTinyAsrUsePara] = useState<boolean>(false);
+  const [tinyAsrPartial, setTinyAsrPartial] = useState<string>('');
+  const [tinyAsrCommitted, setTinyAsrCommitted] = useState<string>('');
+  const [tinyAsrNotice, setTinyAsrNotice] = useState<{
+    kind: 'download' | 'error';
+    message: string;
+    pack?: TinyAsrPackDef;
+  } | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shrinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -247,6 +260,9 @@ export function HudApp() {
       mascot?: MascotConfig;
       providers?: ProviderProfile[];
       activeProviderId?: string;
+      speechEngine?: SpeechEngine;
+      tinyAsrLanguage?: string;
+      tinyAsrUsePara?: boolean;
     }) => {
       setTheme(s.theme);
       setAccentPreset(s.accentPreset ?? 'monochrome');
@@ -254,6 +270,9 @@ export function HudApp() {
       if (s.mascot) setMascot(s.mascot);
       if (Array.isArray(s.providers)) setProviders(s.providers);
       if (s.activeProviderId) setActiveProviderId(s.activeProviderId);
+      setSpeechEngine(s.speechEngine);
+      if (s.tinyAsrLanguage) setTinyAsrLanguage(s.tinyAsrLanguage);
+      if (typeof s.tinyAsrUsePara === 'boolean') setTinyAsrUsePara(s.tinyAsrUsePara);
     };
     void spaceDive.getSnapshot().then(setSnap);
     void spaceDive.getSettings().then((s) => {
@@ -408,8 +427,10 @@ export function HudApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Mic capture lifecycle: supports BOTH native Realtime WebSocket streaming AND
-  // universal VAD + Speech-to-Text for non-realtime providers (DeepSeek, OpenRouter, Anthropic, local, etc.).
+  // Mic capture lifecycle: honors strict fallback order
+  // 1) TinyASR (offline WASM Web Worker, 16 kHz Float32 transferable chunks)
+  // 2) Provider realtime (unchanged WebSocket streaming)
+  // 3) Cloud STT endpoint (only if explicitly configured)
   useEffect(() => {
     if (!snap) return;
     const shouldRecord =
@@ -422,17 +443,24 @@ export function HudApp() {
       isElectronEnv;
     if (!shouldRecord) {
       audioRef.current?.stopMic();
+      tinyAsrClientRef.current?.cancel();
+      setTinyAsrPartial('');
+      setTinyAsrCommitted('');
       setMicLevel(0);
       setVadSpeaking(false);
       return;
     }
 
+    let cancelled = false;
     if (!audioRef.current) audioRef.current = new AudioEngine();
     const handleMicError = (err: unknown) => {
       // Lock out automatic retry loops until the user explicitly clicks Retry or the mic button.
-      if (voiceErrorLockRef.current) return;
+      if (voiceErrorLockRef.current || cancelled) return;
       voiceErrorLockRef.current = true;
       audioRef.current?.stopMic();
+      tinyAsrClientRef.current?.cancel();
+      setTinyAsrPartial('');
+      setTinyAsrCommitted('');
       setMicLevel(0);
       setVadSpeaking(false);
       const msg =
@@ -449,31 +477,116 @@ export function HudApp() {
       setTimeout(() => inputRef.current?.focus(), 40);
     };
 
-    if (snap.isRealtime) {
-      const targetRate = /gemini/i.test(snap.activeProviderName) ? 16000 : 24000;
-      void audioRef.current
-        .startMic({
+    const startVoicePipeline = async () => {
+      const activeProf = providers.find((p) => p.id === activeProviderId);
+      const status = spaceDive.tinyAsrGetStatus ? await spaceDive.tinyAsrGetStatus().catch(() => null) : null;
+      if (cancelled) return;
+
+      const route = resolveSpeechRoute({
+        configuredEngine: speechEngine,
+        language: tinyAsrLanguage,
+        installedPackIds: status?.installedPacks.map((p) => p.id) ?? [],
+        vadDownloaded: Boolean(status?.vadDownloaded),
+        isRealtimeProvider: Boolean(snap.isRealtime),
+        hasCloudSttConfig: Boolean(activeProf?.sttBaseUrl?.trim()),
+      });
+
+      if (route.engine === 'tinyasr-needs-download') {
+        setTinyAsrNotice({
+          kind: 'download',
+          pack: route.pack,
+          message: `Download ${route.pack.label} (${formatBytes(route.pack.sizeBytes)}) for offline speech — audio never leaves this computer.`,
+        });
+        setHovered(true);
+        return;
+      }
+
+      if (route.engine === 'none') {
+        handleMicError(new Error(route.reason));
+        return;
+      }
+
+      setTinyAsrNotice(null);
+
+      if (route.engine === 'tinyasr' && spaceDive.tinyAsrLoadPack) {
+        try {
+          const bytes = await spaceDive.tinyAsrLoadPack(route.packId, tinyAsrUsePara);
+          if (cancelled) return;
+          if (!tinyAsrClientRef.current) {
+            tinyAsrClientRef.current = new TinyAsrClient({
+              onPartial: (text) => setTinyAsrPartial(text),
+              onCommit: (full) => {
+                setTinyAsrCommitted(full);
+                setTinyAsrPartial('');
+              },
+              onFinal: (text) => {
+                setTinyAsrCommitted('');
+                setTinyAsrPartial('');
+                if (text.trim()) {
+                  void spaceDive.sendUserText(text.trim(), 'voice');
+                }
+              },
+              onError: (message) => {
+                setTinyAsrNotice({
+                  kind: 'error',
+                  message: `TinyASR error: ${message}`,
+                });
+              },
+            });
+          }
+          await tinyAsrClientRef.current.ensurePackLoaded(bytes);
+          if (cancelled) return;
+
+          tinyAsrClientRef.current.startSession(route.packId, route.language, snap.activeProviderName);
+          await audioRef.current!.startFloat32Mic({
+            sampleRate: 16000,
+            onLevel: (lvl) => {
+              setMicLevel(lvl);
+              setVadSpeaking(lvl > 0.14);
+            },
+            onFloatChunk: (samples, actualRate) => {
+              tinyAsrClientRef.current?.pushPreRoll(samples);
+              tinyAsrClientRef.current?.pushAudio(samples, actualRate);
+            },
+          });
+        } catch (err) {
+          if (cancelled) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setTinyAsrNotice({ kind: 'error', message: `TinyASR failed to load: ${msg}` });
+          setHovered(true);
+        }
+        return;
+      }
+
+      if (route.engine === 'realtime') {
+        const targetRate = /gemini/i.test(snap.activeProviderName) ? 16000 : 24000;
+        await audioRef.current!.startMic({
           sampleRate: targetRate,
           onLevel: setMicLevel,
           onPcmChunk: (b64, actualRate) => void spaceDive.sendAudioChunk(b64, actualRate),
-        })
-        .catch(handleMicError);
-    } else {
-      void audioRef.current
-        .startSttMic({
-          sampleRate: 16000,
-          onLevel: setMicLevel,
-          onSpeakingChange: setVadSpeaking,
-          onUtterance: (pcmB64, actualRate) => {
-            setVoiceTranscribing(true);
-            void spaceDive
-              .transcribeUtterance(pcmB64, actualRate)
-              .finally(() => setVoiceTranscribing(false));
-          },
-        })
-        .catch(handleMicError);
-    }
-  }, [snap?.inputMode, snap?.muted, snap?.voiceError, snap?.state, snap?.isRealtime, snap?.activeProviderName]);
+        });
+        return;
+      }
+
+      // route.engine === 'cloud-stt'
+      await audioRef.current!.startSttMic({
+        sampleRate: 16000,
+        onLevel: setMicLevel,
+        onSpeakingChange: setVadSpeaking,
+        onUtterance: (pcmB64, actualRate) => {
+          setVoiceTranscribing(true);
+          void spaceDive
+            .transcribeUtterance(pcmB64, actualRate)
+            .finally(() => setVoiceTranscribing(false));
+        },
+      });
+    };
+
+    void startVoicePipeline().catch(handleMicError);
+    return () => {
+      cancelled = true;
+    };
+  }, [snap?.inputMode, snap?.muted, snap?.voiceError, snap?.state, snap?.isRealtime, snap?.activeProviderName, speechEngine, tinyAsrLanguage, tinyAsrUsePara, activeProviderId, providers]);
 
   const slashSuggestions = filterSlashCommands(input);
 
@@ -578,6 +691,9 @@ export function HudApp() {
 
   const handleStop = async () => {
     if (!snap) return;
+    tinyAsrClientRef.current?.cancel();
+    setTinyAsrPartial('');
+    setTinyAsrCommitted('');
     if (
       snap.state === 'acting' ||
       snap.state === 'thinking' ||
@@ -903,13 +1019,20 @@ export function HudApp() {
                 })}
               </span>
               <span className="sd-voice-status">
-                {escNotice
-                  ? 'Stopped'
-                  : voiceTranscribing
-                    ? 'Listening…'
-                    : vadSpeaking
-                      ? 'Hearing you…'
-                      : snap.statusLine}
+                {escNotice ? (
+                  'Stopped'
+                ) : tinyAsrCommitted || tinyAsrPartial ? (
+                  <>
+                    {tinyAsrCommitted && <span>{tinyAsrCommitted} </span>}
+                    {tinyAsrPartial && <span style={{ opacity: 0.55 }}>{tinyAsrPartial}</span>}
+                  </>
+                ) : voiceTranscribing ? (
+                  'Listening…'
+                ) : vadSpeaking ? (
+                  'Hearing you…'
+                ) : (
+                  snap.statusLine
+                )}
               </span>
             </button>
           ) : (
@@ -966,6 +1089,52 @@ export function HudApp() {
               {expanded ? <ChevronUp size={14} strokeWidth={1.75} /> : <ChevronDown size={14} strokeWidth={1.75} />}
             </button>
           </div>
+        </div>
+      )}
+
+      {tinyAsrNotice && (
+        <div className="sd-crash-banner" role="alert">
+          <span>{tinyAsrNotice.message}</span>
+          {tinyAsrNotice.kind === 'download' && tinyAsrNotice.pack && spaceDive.tinyAsrDownloadPack ? (
+            <button
+              type="button"
+              onClick={() => {
+                const packId = tinyAsrNotice.pack!.id;
+                setTinyAsrNotice({ kind: 'download', message: `Downloading ${tinyAsrNotice.pack!.label}…` });
+                void spaceDive
+                  .tinyAsrDownloadPack!(packId, tinyAsrUsePara)
+                  .then(() => setTinyAsrNotice(null))
+                  .catch((err) =>
+                    setTinyAsrNotice({
+                      kind: 'error',
+                      message: `Download failed: ${err instanceof Error ? err.message : String(err)}`,
+                    }),
+                  );
+              }}
+            >
+              Download
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                const fallbackEngine: SpeechEngine = snap.isRealtime ? 'realtime' : 'cloud-stt';
+                setTinyAsrNotice(null);
+                void spaceDive.updateSettings({ speechEngine: fallbackEngine });
+              }}
+            >
+              Switch
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setTinyAsrNotice(null);
+              void spaceDive.openSettings();
+            }}
+          >
+            Voice
+          </button>
         </div>
       )}
 

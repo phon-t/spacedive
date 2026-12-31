@@ -12,16 +12,16 @@ MIT Licensed · Zero vendor lock-in · Privacy-first ephemeral screen capture ·
 ## Download
 
 **Windows (10/11 x64)** — download from the [latest release](https://github.com/phon-t/spacedive/releases/latest):
-- **`SpaceDive-Setup-0.2.5.exe` (Recommended)** — clean installer with Start Menu/Desktop shortcuts, Add/Remove Programs uninstall, and 1-click in-app updates.
-- **`SpaceDive-0.2.5-portable.exe`** — standalone portable `.exe` (no install needed; just download and run).
+- **`SpaceDive-Setup-0.2.6.exe` (Recommended)** — clean installer with Start Menu/Desktop shortcuts, Add/Remove Programs uninstall, and 1-click in-app updates.
+- **`SpaceDive-0.2.6-portable.exe`** — standalone portable `.exe` (no install needed; just download and run).
 
 *(macOS and Linux builds can be built from source — see Build Installers below.)*
 
 > **Windows SmartScreen notice:** Release binaries are currently unsigned, so Windows Defender SmartScreen may show *"Windows protected your PC"*. To launch, click **More info → Run anyway**. You can verify integrity against `SHA256SUMS.txt` on the release page:
 >
 > ```powershell
-> Get-FileHash .\SpaceDive-Setup-0.2.5.exe -Algorithm SHA256
-> Get-FileHash .\SpaceDive-0.2.5-portable.exe -Algorithm SHA256
+> Get-FileHash .\SpaceDive-Setup-0.2.6.exe -Algorithm SHA256
+> Get-FileHash .\SpaceDive-0.2.6-portable.exe -Algorithm SHA256
 > ```
 >
 > Maintainers can enable automatic Authenticode signing by setting `CSC_LINK` and `CSC_KEY_PASSWORD` secrets in GitHub Actions.
@@ -50,6 +50,7 @@ SpaceDive captures screenshots per step with `FrameDiffDetector` (skipping uncha
 - **Dual Speed Controls** — Independent **Action Speed** (`Deliberate` / `Balanced` / `Fast`), rapid `press_keys_burst`, zero-LLM instant commands (`undo`, `redo`, `copy`, `paste`, `tile left/right`, `scroll`), and **Model Speed** (`Default` / `Fastest`).
 - **Custom Instructions & Resettable Memory** — Editable system instructions and durable memory list with one-click reset.
 - **Privacy First** — Screenshots and microphone audio live strictly in ephemeral RAM buffers and are pruned aggressively. Never written to disk. Local secret redaction strips keys/tokens/PII from UI-tree context.
+- **Offline Speech-to-Text (TinyASR, Apache-2.0)** — Optional on-demand quantized WASM speech recognition (`~32 MB` download per language pack, `~120 MB` RAM while listening, zero cloud audio upload). Verified with pinned SHA-256 hashes from `TelegramMessenger/TinyASR` (`en-ru-uk`, `hi-mr-ur`, `en-es-it-pt`, `fr-de` + Silero VAD). *Manual desktop QA checklist:* test real mic with English & Hindi packs, check partial latency & final accuracy, measure CPU% on low-end Windows, and confirm installer size stays unchanged (no packs bundled). See `THIRD_PARTY_NOTICES.md`.
 
 ---
 

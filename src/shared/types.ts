@@ -225,6 +225,12 @@ export interface SpaceDiveSettings {
   hudPosition?: HudPosition;
   /** IDs of default/built-in provider presets intentionally deleted by the user (skipped on restart). */
   removedProviderIds?: string[];
+  /** Speech input engine preference: 'tinyasr' (offline WASM), 'realtime', or 'cloud-stt'. */
+  speechEngine?: 'tinyasr' | 'realtime' | 'cloud-stt';
+  /** Active language code for TinyASR offline STT (e.g. 'en', 'hi', 'es', 'fr', 'de'). */
+  tinyAsrLanguage?: string;
+  /** Optional ~700 KB paragraph formatter model for TinyASR. */
+  tinyAsrUsePara?: boolean;
 }
 
 export type RiskCategory =
@@ -614,6 +620,13 @@ export interface SpaceDiveAPI {
   ): Promise<{ ok: boolean; text?: string; error?: string; backend?: string }>;
   reportVoiceError(message: string): Promise<void>;
 
+  // Offline TinyASR STT model pack manager
+  tinyAsrGetStatus?(): Promise<import('./tinyasr').TinyAsrStatus>;
+  tinyAsrDownloadPack?(packId: string, includePara?: boolean): Promise<import('./tinyasr').TinyAsrStatus>;
+  tinyAsrCancelDownload?(packId?: string): Promise<boolean>;
+  tinyAsrDeletePack?(packId: string): Promise<{ freedBytes: number; status: import('./tinyasr').TinyAsrStatus }>;
+  tinyAsrLoadPack?(packId: string, includePara?: boolean): Promise<{ packId: string; model: Uint8Array; vad: Uint8Array; para?: Uint8Array }>;
+
   // Memory
   addMemory(text: string): Promise<MemoryItem[]>;
   deleteMemory(id: string): Promise<MemoryItem[]>;
@@ -641,4 +654,5 @@ export interface SpaceDiveAPI {
   onTriggerEscape(cb: () => void): () => void;
   onUpdateAvailable(cb: (info: UpdateCheckResult) => void): () => void;
   onUpdateProgress(cb: (progress: UpdateProgress) => void): () => void;
+  onTinyAsrProgress?(cb: (progress: import('./tinyasr').TinyAsrDownloadProgress) => void): () => void;
 }

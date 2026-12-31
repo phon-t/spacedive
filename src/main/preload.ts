@@ -56,6 +56,14 @@ const api: SpaceDiveAPI = {
     ipcRenderer.invoke('sd:transcribe-utterance', pcm16Base64, sampleRate),
   reportVoiceError: (message: string) => ipcRenderer.invoke('sd:report-voice-error', message),
 
+  tinyAsrGetStatus: () => ipcRenderer.invoke('sd:tinyasr-status'),
+  tinyAsrDownloadPack: (packId: string, includePara?: boolean) =>
+    ipcRenderer.invoke('sd:tinyasr-download', packId, includePara),
+  tinyAsrCancelDownload: (packId?: string) => ipcRenderer.invoke('sd:tinyasr-cancel', packId),
+  tinyAsrDeletePack: (packId: string) => ipcRenderer.invoke('sd:tinyasr-delete', packId),
+  tinyAsrLoadPack: (packId: string, includePara?: boolean) =>
+    ipcRenderer.invoke('sd:tinyasr-load', packId, includePara),
+
   addMemory: (text: string) => ipcRenderer.invoke('sd:add-memory', text),
   deleteMemory: (id: string) => ipcRenderer.invoke('sd:delete-memory', id),
   resetMemory: () => ipcRenderer.invoke('sd:reset-memory'),
@@ -113,6 +121,11 @@ const api: SpaceDiveAPI = {
     const listener = (_: unknown, progress: import('../shared/types').UpdateProgress) => cb(progress);
     ipcRenderer.on('sd:update-progress', listener);
     return () => ipcRenderer.removeListener('sd:update-progress', listener);
+  },
+  onTinyAsrProgress: (cb: (progress: import('../shared/tinyasr').TinyAsrDownloadProgress) => void) => {
+    const listener = (_: unknown, progress: import('../shared/tinyasr').TinyAsrDownloadProgress) => cb(progress);
+    ipcRenderer.on('sd:tinyasr-progress', listener);
+    return () => ipcRenderer.removeListener('sd:tinyasr-progress', listener);
   },
 };
 

@@ -79,7 +79,7 @@ function makeLoop(
 
 describe('SpaceDive v0.2.5 — Real-world polish & bug fix regression suite', () => {
   it('1. HUD drag never slips away from cursor: locks barOpen during drag and passes pointerdown grabOffset to main', () => {
-    const hudSrc = readFileSync(join(ROOT, 'src/renderer/hud/App.tsx'), 'utf8').replace(/\r\n/g, '\n');
+    const hudSrc = readFileSync(join(ROOT, 'src/renderer/hud/App.tsx'), 'utf8');
     const preloadSrc = readFileSync(join(ROOT, 'src/main/preload.ts'), 'utf8');
     const winSrc = readFileSync(join(ROOT, 'src/main/windows.ts'), 'utf8');
     const idxSrc = readFileSync(join(ROOT, 'src/main/index.ts'), 'utf8');
